@@ -288,6 +288,18 @@ mod tests {
         assert_eq!(metrics.emitted, 2);
         assert_eq!(metrics.filtered, 3);
     }
+    #[test] fn parallel_map_executes_batch_concurrently() {
+        use std::sync::{Arc, Barrier};
+        let barrier = Arc::new(Barrier::new(3));
+        let gate = Arc::clone(&barrier);
+        let (out, _) = Dataflow::new(2).unwrap()
+            .parallel_map(3, 3, move |value| {
+                gate.wait();
+                Ok(value)
+            }).unwrap()
+            .execute(vec![json!(1), json!(2), json!(3)]).unwrap();
+        assert_eq!(out, vec![json!(1), json!(2), json!(3)]);
+    }
     #[test] fn parallel_map_preserves_order_and_emits_individual_records() {
         let (out, metrics) = Dataflow::new(2).unwrap()
             .parallel_map(3, 2, |value| {
