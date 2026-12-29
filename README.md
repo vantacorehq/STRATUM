@@ -2,16 +2,18 @@
 
 **A bounded dataflow runtime for streaming workloads.**
 
-STRATUM executes an ordered chain of stateful operators on a dedicated worker thread. Bounded ingress and egress queues apply backpressure across the pipeline. The `run` API streams outputs to a sink; the `execute` convenience API collects them in memory.
+STRATUM executes an ordered operator graph with bounded ingress and egress backpressure. Stateful operators run on a dedicated coordinator worker; `parallel_map` uses a bounded Rayon pool to transform each configured batch concurrently while preserving record order. The `run` API streams outputs to a sink; the `execute` convenience API collects them in memory.
 
 ## Runtime
 
 - Bounded ingress via Rust sync_channel.
 - Ordered, stateful map and filter operators.
+- Bounded parallel-map stage with configurable worker count and batch size; output order is deterministic.
 - Fixed-size tumbling batches with final partial-batch flushing at end-of-stream.
 - Stateful fold/reduction operator that emits one aggregate after end-of-stream.
 - Operator error propagation.
 - Per-run received, emitted, filtered, and elapsed-time metrics.
+- Durable checkpoint store with atomic file replacement, bounded payloads, and CRC32C validation.
 - Streaming JSON Lines CLI: records are parsed and emitted incrementally, without buffering the full input or output.
 - Linux, Windows, and macOS CI.
 
@@ -25,7 +27,7 @@ Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each inp
 
 ## Semantics and limits
 
-The runtime is a single-worker, ordered pipeline. Its operator graph supports record transforms, filtering, tumbling batches, and stateful end-of-stream reductions. Queue capacity bounds pending records at each runtime boundary; it does not bound the size of an individual JSON value or the memory held by a batch operator (bounded by its configured record count, not byte size). The run API can keep application-level output streaming, while execute intentionally collects its result vector. Operators execute serially. This release does not claim parallel partitioning, durable checkpoints, distributed execution, or crash recovery. Those capabilities require separate consistency protocols and will not be represented as implemented until backed by code and tests.
+The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
 
 ## License
 
