@@ -122,6 +122,27 @@ mod tests {
         let flow=Dataflow::new(1).unwrap().map(|_| Err(anyhow!("operator failure")));
         assert!(flow.execute(vec![json!(1)]).is_err());
     }
+    #[test] fn run_emits_incrementally_and_counts_records() {
+        let mut seen = Vec::new();
+        let metrics = Dataflow::new(1).unwrap()
+            .map(|mut value| { value["done"] = json!(true); Ok(value) })
+            .run(vec![Ok(json!({"id":1})), Ok(json!({"id":2}))], |value| {
+                seen.push(value);
+                Ok(())
+            }).unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!((metrics.received, metrics.emitted, metrics.filtered), (2, 2, 0));
+    }
+    #[test] fn run_propagates_input_errors() {
+        let input = vec![Ok(json!(1)), Err(anyhow!("bad input record"))];
+        let result = Dataflow::new(1).unwrap().run(input, |_| Ok(()));
+        assert!(result.unwrap_err().to_string().contains("input delivery failed"));
+    }
+    #[test] fn run_propagates_output_errors() {
+        let result = Dataflow::new(1).unwrap()
+            .run(vec![Ok(json!(1))], |_| Err(anyhow!("sink unavailable")));
+        assert!(result.unwrap_err().to_string().contains("output callback failed"));
+    }
     #[test] fn empty_input_is_valid() {
         let (out,m)=Dataflow::new(1).unwrap().execute(Vec::new()).unwrap();
         assert!(out.is_empty()); assert_eq!(m.received,0);
