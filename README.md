@@ -27,7 +27,7 @@ Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each inp
 
 ## Semantics and limits
 
-The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
+The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. Worker count is capped at 256 and batch size at 65,536 records to prevent unbounded resource requests. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
 
 ## License
 
