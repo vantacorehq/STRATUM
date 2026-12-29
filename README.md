@@ -23,7 +23,7 @@ Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targ
 
 ## Parallel execution example
 
-Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. The example reports record count and elapsed time; it is a runnable demonstration, not a published benchmark claim.
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; they are not published benchmark claims.
 
 ## CLI
 
