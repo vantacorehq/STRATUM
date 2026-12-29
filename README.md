@@ -36,3 +36,8 @@ The coordinator remains single-threaded and preserves graph order. `parallel_map
 ## License
 
 Apache-2.0
+
+
+## Input limits
+
+The JSONL CLI enforces an 8 MiB per-record line limit. Oversized records are drained to the next newline without retaining the rest of the payload, reported with their input line number, and do not prevent the reader from resynchronizing at the next record boundary.
