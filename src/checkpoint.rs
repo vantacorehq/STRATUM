@@ -12,7 +12,7 @@ const HEADER_LEN: usize = 20;
 const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Checkpoint {
     pub sequence: u64,
     pub input_offset: u64,
