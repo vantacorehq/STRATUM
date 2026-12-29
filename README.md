@@ -13,7 +13,7 @@ STRATUM executes an ordered operator graph with bounded ingress and egress backp
 - Stateful fold/reduction operator that emits one aggregate after end-of-stream.
 - Operator error propagation.
 - Per-run received, emitted, filtered, and elapsed-time metrics.
-- Durable checkpoint store with atomic file replacement, bounded payloads, and CRC32C validation.
+- Durable checkpoint store with atomic file replacement, bounded payloads, CRC32C validation, and parent-directory sync on Unix. Regression tests reject every truncated prefix and every single-bit corruption in a fixture checkpoint.
 - Streaming JSON Lines CLI: records are parsed and emitted incrementally, without buffering the full input or output.
 - Linux, Windows, and macOS CI.
 
