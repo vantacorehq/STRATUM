@@ -23,6 +23,27 @@ impl<F: FnMut(&Value) -> Result<bool> + Send + 'static> Operator for Filter<F> {
         if (self.0)(&input)? { Ok(OperatorResult::Emit(input)) } else { Ok(OperatorResult::Drop) }
     }
 }
+struct Fold<F> {
+    accumulator: Value,
+    fold: F,
+    seen: bool,
+}
+impl<F: FnMut(Value, Value) -> Result<Value> + Send + 'static> Operator for Fold<F> {
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> {
+        let current = std::mem::replace(&mut self.accumulator, Value::Null);
+        self.accumulator = (self.fold)(current, input)?;
+        self.seen = true;
+        Ok(OperatorResult::Buffered)
+    }
+    fn finish(&mut self) -> Result<Vec<Value>> {
+        if self.seen {
+            Ok(vec![std::mem::replace(&mut self.accumulator, Value::Null)])
+        } else {
+            Ok(Vec::new())
+        }
+    }
+}
+
 struct Batch {
     size: usize,
     values: Vec<Value>,
@@ -66,6 +87,15 @@ impl Dataflow {
     }
     pub fn filter<F: FnMut(&Value) -> Result<bool> + Send + 'static>(mut self, f: F) -> Self {
         self.operators.push(Box::new(Filter(f))); self
+    }
+    /// Reduces the stream to one value using a stateful accumulator.
+    /// Empty streams emit no value.
+    pub fn fold<F>(mut self, initial: Value, fold: F) -> Self
+    where
+        F: FnMut(Value, Value) -> Result<Value> + Send + 'static,
+    {
+        self.operators.push(Box::new(Fold { accumulator: initial, fold, seen: false }));
+        self
     }
     /// Groups records into fixed-size JSON arrays. The final partial batch is
     /// emitted when the input stream closes.
@@ -169,6 +199,22 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test] fn zero_capacity_is_rejected() { assert!(Dataflow::new(0).is_err()); }
+    #[test] fn fold_reduces_stream_to_one_value() {
+        let (out, metrics) = Dataflow::new(2).unwrap()
+            .fold(json!(0), |acc, value| {
+                Ok(json!(acc.as_i64().unwrap() + value.as_i64().unwrap()))
+            })
+            .execute(vec![json!(2), json!(3), json!(5)]).unwrap();
+        assert_eq!(out, vec![json!(10)]);
+        assert_eq!((metrics.received, metrics.emitted, metrics.filtered), (3, 1, 0));
+    }
+    #[test] fn fold_emits_nothing_for_empty_input() {
+        let (out, _) = Dataflow::new(1).unwrap()
+            .fold(json!(0), |acc, value| Ok(json!(acc.as_i64().unwrap() + value.as_i64().unwrap())))
+            .execute(Vec::new()).unwrap();
+        assert!(out.is_empty());
+    }
+
     #[test] fn zero_batch_size_is_rejected() { assert!(Dataflow::new(1).unwrap().batch(0).is_err()); }
     #[test] fn batch_emits_full_and_final_partial_batches() {
         let (out, metrics) = Dataflow::new(2).unwrap().batch(2).unwrap()
