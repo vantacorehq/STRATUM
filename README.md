@@ -21,6 +21,10 @@ STRATUM executes an ordered operator graph with bounded ingress and egress backp
 
 Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targets -- -D warnings.
 
+## Parallel execution example
+
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. The example reports record count and elapsed time; it is a runnable demonstration, not a published benchmark claim.
+
 ## CLI
 
 Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each input record is emitted unchanged on stdout; counters are written to stderr. Malformed JSON is rejected with its input line number. Add `--batch-size 128` to emit arrays of 128 records; the final partial array is flushed when stdin closes.
