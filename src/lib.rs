@@ -2,19 +2,25 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
+#[derive(Debug)]
+pub enum OperatorResult {
+    Emit(Value),
+    Drop,
+    Buffered,
+}
 pub trait Operator: Send + 'static {
-    fn apply(&mut self, input: Value) -> Result<Option<Value>>;
+    fn apply(&mut self, input: Value) -> Result<OperatorResult>;
     /// Emits any buffered values when the input stream closes.
     fn finish(&mut self) -> Result<Vec<Value>> { Ok(Vec::new()) }
 }
 struct Map<F>(F);
 impl<F: FnMut(Value) -> Result<Value> + Send + 'static> Operator for Map<F> {
-    fn apply(&mut self, input: Value) -> Result<Option<Value>> { (self.0)(input).map(Some) }
+    fn apply(&mut self, input: Value) -> Result<Option<Value>> { (self.0)(input).map(OperatorResult::Emit) }
 }
 struct Filter<F>(F);
 impl<F: FnMut(&Value) -> Result<bool> + Send + 'static> Operator for Filter<F> {
     fn apply(&mut self, input: Value) -> Result<Option<Value>> {
-        if (self.0)(&input)? { Ok(Some(input)) } else { Ok(None) }
+        if (self.0)(&input)? { Ok(OperatorResult::Emit(input)) } else { Ok(OperatorResult::Drop) }
     }
 }
 struct Batch {
@@ -25,7 +31,7 @@ impl Operator for Batch {
     fn apply(&mut self, input: Value) -> Result<Option<Value>> {
         self.values.push(input);
         if self.values.len() == self.size {
-            Ok(Some(Value::Array(std::mem::take(&mut self.values))))
+            Ok(OperatorResult::Emit(Value::Array(std::mem::take(&mut self.values))))
         } else {
             Ok(None)
         }
@@ -36,14 +42,14 @@ impl Operator for Batch {
     }
 }
 
-fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, mut item: Value) -> Result<Option<Value>> {
+fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, mut item: Value) -> Result<OperatorResult> {
     for operator in operators.iter_mut().skip(start) {
         match operator.apply(item)? {
-            Some(next) => item = next,
-            None => return Ok(None),
+            OperatorResult::Emit(next) => item = next,
+            other => return Ok(other),
         }
     }
-    Ok(Some(item))
+    Ok(OperatorResult::Emit(item))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -78,7 +84,7 @@ impl Dataflow {
     {
         let started = Instant::now();
         let (input_tx, input_rx) = mpsc::sync_channel::<Result<Value, String>>(self.capacity);
-        let (output_tx, output_rx) = mpsc::sync_channel::<Result<Option<Value>, String>>(self.capacity);
+        let (output_tx, output_rx) = mpsc::sync_channel::<Result<OperatorResult, String>>(self.capacity);
         let producer = thread::Builder::new().name("stratum-ingress".into()).spawn(move || {
             let mut sent = 0u64;
             for item in input {
@@ -96,8 +102,7 @@ impl Dataflow {
                     Err(error) => { let _ = output_tx.send(Err(error)); return; }
                 };
                 match apply_from(&mut operators, 0, item) {
-                    Ok(Some(value)) => if output_tx.send(Ok(Some(value))).is_err() { return; },
-                    Ok(None) => if output_tx.send(Ok(None)).is_err() { return; },
+                    Ok(result) => if output_tx.send(Ok(result)).is_err() { return; },
                     Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
                 }
             }
@@ -111,8 +116,7 @@ impl Dataflow {
                 };
                 for value in flushed {
                     match apply_from(&mut operators, index + 1, value) {
-                        Ok(Some(value)) => if output_tx.send(Ok(Some(value))).is_err() { return; },
-                        Ok(None) => if output_tx.send(Ok(None)).is_err() { return; },
+                        Ok(result) => if output_tx.send(Ok(result)).is_err() { return; },
                         Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
                     }
                 }
@@ -125,13 +129,14 @@ impl Dataflow {
         let mut stream_error = None;
         for result in output_rx {
             match result {
-                Ok(Some(value)) => {
+                Ok(OperatorResult::Emit(value)) => {
                     if callback_error.is_none() {
                         if let Err(error) = emit(value) { callback_error = Some(error); }
                         else { emitted += 1; }
                     }
                 }
-                Ok(None) => filtered += 1,
+                Ok(OperatorResult::Drop) => filtered += 1,
+                Ok(OperatorResult::Buffered) => {},
                 Err(error) => stream_error = Some(error),
             }
         }
