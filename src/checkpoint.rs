@@ -46,6 +46,7 @@ impl CheckpointStore {
         temporary.persist(path)
             .map_err(|error| error.error)
             .with_context(|| format!("committing checkpoint {}", path.display()))?;
+        sync_parent_directory(path)?;
         Ok(())
     }
 
@@ -65,6 +66,24 @@ impl CheckpointStore {
         ensure!(crc32c::crc32c(payload) == expected_crc, "checkpoint CRC32C mismatch");
         Ok(serde_json::from_slice(payload).context("decoding checkpoint payload")?)
     }
+}
+
+#[cfg(unix)]
+fn sync_parent_directory(path: &Path) -> Result<()> {
+    let parent = path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::File::open(parent)
+        .with_context(|| format!("opening checkpoint directory {}", parent.display()))?
+        .sync_all()
+        .with_context(|| format!("syncing checkpoint directory {}", parent.display()))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_directory(_path: &Path) -> Result<()> {
+    // std does not expose portable directory fsync on Windows.
+    Ok(())
 }
 
 #[cfg(test)]
@@ -128,6 +147,44 @@ mod tests {
         assert!(stale_sequence.is_err());
         assert!(stale_offset.is_err());
         assert_eq!(CheckpointStore::load(&path).unwrap().input_offset, 100);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn every_truncated_checkpoint_prefix_is_rejected() {
+        let path = path("all-truncations");
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 7, input_offset: 77, state: json!({"payload": "bounded-data"})
+        }).unwrap();
+        let original = fs::read(&path).unwrap();
+        for length in 0..original.len() {
+            fs::write(&path, &original[..length]).unwrap();
+            assert!(CheckpointStore::load(&path).is_err(), "accepted truncated length {length}");
+        }
+        fs::write(&path, &original).unwrap();
+        assert!(CheckpointStore::load(&path).is_ok());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn every_single_bit_flip_is_rejected() {
+        let path = path("bit-flips");
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 8, input_offset: 88, state: json!({"payload": "integrity"})
+        }).unwrap();
+        let original = fs::read(&path).unwrap();
+        for byte_index in 0..original.len() {
+            for bit in 0..8 {
+                let mut corrupted = original.clone();
+                corrupted[byte_index] ^= 1 << bit;
+                fs::write(&path, corrupted).unwrap();
+                assert!(
+                    CheckpointStore::load(&path).is_err(),
+                    "accepted bit flip at byte {byte_index}, bit {bit}"
+                );
+            }
+        }
+        fs::write(&path, original).unwrap();
         let _ = fs::remove_file(path);
     }
 
