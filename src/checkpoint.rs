@@ -50,7 +50,7 @@ impl CheckpointStore {
     }
 
     pub fn load(path: &Path) -> Result<Checkpoint> {
-        let mut file = fs::File::open(path)
+        let file = fs::File::open(path)
             .with_context(|| format!("opening checkpoint {}", path.display()))?;
         let mut bytes = Vec::new();
         file.take(HEADER_LEN as u64 + MAX_CHECKPOINT_BYTES + 1).read_to_end(&mut bytes)?;
