@@ -10,6 +10,9 @@ struct Args {
     /// Maximum records buffered at each runtime boundary.
     #[arg(long, default_value_t = 256)]
     capacity: usize,
+    /// Emit JSON arrays containing this many records (final partial batch is flushed).
+    #[arg(long)]
+    batch_size: Option<usize>,
 }
 
 fn main() -> Result<()> {
@@ -24,7 +27,11 @@ fn main() -> Result<()> {
     });
     let stdout = io::stdout();
     let mut writer = io::BufWriter::new(stdout.lock());
-    let metrics = Dataflow::new(args.capacity)?.run(input, |value| {
+    let mut flow = Dataflow::new(args.capacity)?;
+    if let Some(size) = args.batch_size {
+        flow = flow.batch(size)?;
+    }
+    let metrics = flow.run(input, |value| {
         serde_json::to_writer(&mut writer, &value)?;
         writer.write_all(b"\n")?;
         writer.flush()?;
