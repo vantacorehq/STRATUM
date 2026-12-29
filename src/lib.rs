@@ -2,6 +2,9 @@ use anyhow::{anyhow, Result};
 use serde_json::Value;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 pub mod checkpoint;
+
+const MAX_PARALLEL_WORKERS: usize = 256;
+const MAX_BATCH_RECORDS: usize = 65_536;
 use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
 #[derive(Debug)]
@@ -146,8 +149,12 @@ impl Dataflow {
     where
         F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
     {
-        if workers == 0 { return Err(anyhow!("parallel worker count must be greater than zero")); }
-        if batch_size == 0 { return Err(anyhow!("parallel batch size must be greater than zero")); }
+        if workers == 0 || workers > MAX_PARALLEL_WORKERS {
+            return Err(anyhow!("parallel worker count must be in 1..={MAX_PARALLEL_WORKERS}"));
+        }
+        if batch_size == 0 || batch_size > MAX_BATCH_RECORDS {
+            return Err(anyhow!("parallel batch size must be in 1..={MAX_BATCH_RECORDS}"));
+        }
         let pool = ThreadPoolBuilder::new().num_threads(workers).build()
             .map_err(|error| anyhow!("building parallel worker pool: {error}"))?;
         self.operators.push(Box::new(ParallelMap {
@@ -161,7 +168,9 @@ impl Dataflow {
     /// Groups records into fixed-size JSON arrays. The final partial batch is
     /// emitted when the input stream closes.
     pub fn batch(mut self, size: usize) -> Result<Self> {
-        if size == 0 { return Err(anyhow!("batch size must be greater than zero")); }
+        if size == 0 || size > MAX_BATCH_RECORDS {
+            return Err(anyhow!("batch size must be in 1..={MAX_BATCH_RECORDS}"));
+        }
         self.operators.push(Box::new(Batch { size, values: Vec::with_capacity(size) }));
         Ok(self)
     }
@@ -322,6 +331,15 @@ mod tests {
     #[test] fn parallel_map_rejects_zero_workers_and_batch_size() {
         assert!(Dataflow::new(1).unwrap().parallel_map(0, 2, Ok).is_err());
         assert!(Dataflow::new(1).unwrap().parallel_map(2, 0, Ok).is_err());
+    }
+    #[test] fn oversized_parallel_resources_are_rejected() {
+        assert!(Dataflow::new(1).unwrap()
+            .parallel_map(MAX_PARALLEL_WORKERS + 1, 1, Ok).is_err());
+        assert!(Dataflow::new(1).unwrap()
+            .parallel_map(1, MAX_BATCH_RECORDS + 1, Ok).is_err());
+    }
+    #[test] fn oversized_batch_is_rejected() {
+        assert!(Dataflow::new(1).unwrap().batch(MAX_BATCH_RECORDS + 1).is_err());
     }
     #[test] fn zero_batch_size_is_rejected() { assert!(Dataflow::new(1).unwrap().batch(0).is_err()); }
     #[test] fn batch_emits_full_and_final_partial_batches() {
