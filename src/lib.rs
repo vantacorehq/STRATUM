@@ -33,7 +33,7 @@ impl Operator for Batch {
         if self.values.len() == self.size {
             Ok(OperatorResult::Emit(Value::Array(std::mem::take(&mut self.values))))
         } else {
-            Ok(None)
+            Ok(OperatorResult::Buffered)
         }
     }
     fn finish(&mut self) -> Result<Vec<Value>> {
