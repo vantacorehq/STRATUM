@@ -7,7 +7,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const MAGIC: &[u8; 8] = b"STRCP01\\0";
+const MAGIC: &[u8; 8] = b"STRCP01\0";
 const HEADER_LEN: usize = 20;
 const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
