@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.79"
 license = "Apache-2.0"
-description = "Bounded, concurrent dataflow runtime with explicit backpressure and operator metrics."
+description = "Ordered streaming dataflow runtime with bounded backpressure, parallel batch transforms, and durable checkpoint primitives."
 repository = "https://github.com/vantacorehq/STRATUM"
 
 [dependencies]
