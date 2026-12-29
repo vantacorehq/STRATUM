@@ -232,6 +232,14 @@ impl Dataflow {
                 }
                 Ok(OperatorResult::Drop) => filtered += 1,
                 Ok(OperatorResult::Buffered) => {},
+                Ok(OperatorResult::EmitMany(values)) => {
+                    for value in values {
+                        if callback_error.is_none() {
+                            if let Err(error) = emit(value) { callback_error = Some(error); }
+                            else { emitted += 1; }
+                        }
+                    }
+                }
                 Err(error) => stream_error = Some(error),
             }
         }
