@@ -243,10 +243,10 @@ impl Dataflow {
                 Ok(OperatorResult::Emit(value)) => {
                     if callback_error.is_none() {
                         if let Err(error) = emit(value) { callback_error = Some(error); }
-                        else { emitted += 1; }
+                        else { emitted = emitted.saturating_add(1); }
                     }
                 }
-                Ok(OperatorResult::Drop) => filtered += 1,
+                Ok(OperatorResult::Drop) => filtered = filtered.saturating_add(1),
                 Ok(OperatorResult::Buffered) => {},
                 Ok(OperatorResult::EmitMany(values)) => {
                     for value in values {
