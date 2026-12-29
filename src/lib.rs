@@ -15,11 +15,11 @@ pub trait Operator: Send + 'static {
 }
 struct Map<F>(F);
 impl<F: FnMut(Value) -> Result<Value> + Send + 'static> Operator for Map<F> {
-    fn apply(&mut self, input: Value) -> Result<Option<Value>> { (self.0)(input).map(OperatorResult::Emit) }
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> { (self.0)(input).map(OperatorResult::Emit) }
 }
 struct Filter<F>(F);
 impl<F: FnMut(&Value) -> Result<bool> + Send + 'static> Operator for Filter<F> {
-    fn apply(&mut self, input: Value) -> Result<Option<Value>> {
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> {
         if (self.0)(&input)? { Ok(OperatorResult::Emit(input)) } else { Ok(OperatorResult::Drop) }
     }
 }
@@ -28,7 +28,7 @@ struct Batch {
     values: Vec<Value>,
 }
 impl Operator for Batch {
-    fn apply(&mut self, input: Value) -> Result<Option<Value>> {
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> {
         self.values.push(input);
         if self.values.len() == self.size {
             Ok(OperatorResult::Emit(Value::Array(std::mem::take(&mut self.values))))
