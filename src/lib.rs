@@ -75,7 +75,7 @@ impl<F: Fn(Value) -> Result<Value> + Send + Sync + 'static> Operator for Paralle
         if self.values.is_empty() { return Ok(Vec::new()); }
         match self.process()? {
             OperatorResult::EmitMany(values) => Ok(values),
-            _ => unreachable!("parallel map always emits a completed batch"),
+            _ => Err(anyhow!("parallel map violated its batch emission contract")),
         }
     }
 }
@@ -188,9 +188,16 @@ impl Dataflow {
         let producer = thread::Builder::new().name("stratum-ingress".into()).spawn(move || {
             let mut sent = 0u64;
             for item in input {
-                let item = item.map_err(|error| format!("input error after {sent} records: {error:#}"))?;
+                let item = match item {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let message = format!("input error after {sent} records: {error:#}");
+                        let _ = input_tx.send(Err(message.clone()));
+                        return Err(message);
+                    }
+                };
                 input_tx.send(Ok(item)).map_err(|_| format!("worker stopped after {sent} records"))?;
-                sent += 1;
+                sent = sent.checked_add(1).ok_or_else(|| "input record counter overflow".to_string())?;
             }
             Ok::<u64, String>(sent)
         })?;
@@ -384,6 +391,14 @@ mod tests {
         let input = vec![Ok(json!(1)), Err(anyhow!("bad input record"))];
         let result = Dataflow::new(1).unwrap().run(input, |_| Ok(()));
         assert!(result.unwrap_err().to_string().contains("input delivery failed"));
+    }
+    #[test] fn input_error_does_not_flush_partial_batch() {
+        let input = vec![Ok(json!(1)), Err(anyhow!("malformed record"))];
+        let mut emitted = Vec::new();
+        let result = Dataflow::new(1).unwrap().batch(2).unwrap()
+            .run(input, |value| { emitted.push(value); Ok(()) });
+        assert!(result.is_err());
+        assert!(emitted.is_empty());
     }
     #[test] fn run_propagates_output_errors() {
         let result = Dataflow::new(1).unwrap()
