@@ -99,6 +99,21 @@ mod tests {
     }
 
     #[test]
+    fn atomically_replaces_checkpoint_with_newer_state() {
+        let path = path("replace");
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 1, input_offset: 10, state: json!({"sum": 1})
+        }).unwrap();
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 2, input_offset: 20, state: json!({"sum": 3})
+        }).unwrap();
+        let current = CheckpointStore::load(&path).unwrap();
+        assert_eq!(current.sequence, 2);
+        assert_eq!(current.input_offset, 20);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn checkpoint_rejects_sequence_and_offset_regressions() {
         let path = path("monotonic");
         CheckpointStore::save(&path, &Checkpoint {
