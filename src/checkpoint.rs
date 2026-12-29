@@ -1,16 +1,14 @@
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
 const MAGIC: &[u8; 8] = b"STRCP01\0";
 const HEADER_LEN: usize = 20;
 const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Checkpoint {
@@ -35,25 +33,19 @@ impl CheckpointStore {
         let payload = serde_json::to_vec(checkpoint)?;
         ensure!(payload.len() as u64 <= MAX_CHECKPOINT_BYTES, "checkpoint exceeds size limit");
         let crc = crc32c::crc32c(&payload);
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let name = path.file_name().context("checkpoint path has no file name")?.to_string_lossy();
-        let temporary = path.with_file_name(format!(
-            ".{name}.{}.{}.tmp", std::process::id(), sequence
-        ));
-        let result = (|| -> Result<()> {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
-                .with_context(|| format!("creating checkpoint temporary file {}", temporary.display()))?;
-            file.write_all(MAGIC)?;
-            file.write_all(&(payload.len() as u64).to_le_bytes())?;
-            file.write_all(&crc.to_le_bytes())?;
-            file.write_all(&payload)?;
-            file.sync_all()?;
-            fs::rename(&temporary, path)
-                .with_context(|| format!("committing checkpoint {}", path.display()))?;
-            Ok(())
-        })();
-        if result.is_err() { let _ = fs::remove_file(&temporary); }
-        result
+        let parent = path.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)
+            .with_context(|| format!("creating checkpoint temporary file in {}", parent.display()))?;
+        temporary.write_all(MAGIC)?;
+        temporary.write_all(&(payload.len() as u64).to_le_bytes())?;
+        temporary.write_all(&crc.to_le_bytes())?;
+        temporary.write_all(&payload)?;
+        temporary.as_file().sync_all()?;
+        temporary.persist(path)
+            .map_err(|error| error.error)
+            .with_context(|| format!("committing checkpoint {}", path.display()))?;
     }
 
     pub fn load(path: &Path) -> Result<Checkpoint> {
