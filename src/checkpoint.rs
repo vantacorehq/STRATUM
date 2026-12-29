@@ -25,6 +25,13 @@ pub struct CheckpointStore;
 
 impl CheckpointStore {
     pub fn save(path: &Path, checkpoint: &Checkpoint) -> Result<()> {
+        if path.exists() {
+            let previous = Self::load(path).context("refusing to replace an invalid existing checkpoint")?;
+            ensure!(checkpoint.sequence > previous.sequence,
+                "checkpoint sequence must increase monotonically");
+            ensure!(checkpoint.input_offset >= previous.input_offset,
+                "checkpoint input offset cannot move backwards");
+        }
         let payload = serde_json::to_vec(checkpoint)?;
         ensure!(payload.len() as u64 <= MAX_CHECKPOINT_BYTES, "checkpoint exceeds size limit");
         let crc = crc32c::crc32c(&payload);
@@ -95,6 +102,24 @@ mod tests {
         *bytes.last_mut().unwrap() ^= 0x40;
         fs::write(&path, bytes).unwrap();
         assert!(CheckpointStore::load(&path).is_err());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn checkpoint_rejects_sequence_and_offset_regressions() {
+        let path = path("monotonic");
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 4, input_offset: 100, state: json!({"sum": 1})
+        }).unwrap();
+        let stale_sequence = CheckpointStore::save(&path, &Checkpoint {
+            sequence: 4, input_offset: 101, state: json!({"sum": 2})
+        });
+        let stale_offset = CheckpointStore::save(&path, &Checkpoint {
+            sequence: 5, input_offset: 99, state: json!({"sum": 2})
+        });
+        assert!(stale_sequence.is_err());
+        assert!(stale_offset.is_err());
+        assert_eq!(CheckpointStore::load(&path).unwrap().input_offset, 100);
         let _ = fs::remove_file(path);
     }
 
