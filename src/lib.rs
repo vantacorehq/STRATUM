@@ -312,7 +312,7 @@ mod tests {
         let gate = Arc::clone(&barrier);
         let (out, _) = Dataflow::new(2).unwrap()
             .parallel_map(3, 3, move |value| {
-                gate.wait();
+                let _ = gate.wait();
                 Ok(value)
             }).unwrap()
             .execute(vec![json!(1), json!(2), json!(3)]).unwrap();
