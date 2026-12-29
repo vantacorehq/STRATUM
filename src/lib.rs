@@ -4,6 +4,8 @@ use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
 pub trait Operator: Send + 'static {
     fn apply(&mut self, input: Value) -> Result<Option<Value>>;
+    /// Emits any buffered values when the input stream closes.
+    fn finish(&mut self) -> Result<Vec<Value>> { Ok(Vec::new()) }
 }
 struct Map<F>(F);
 impl<F: FnMut(Value) -> Result<Value> + Send + 'static> Operator for Map<F> {
@@ -15,6 +17,35 @@ impl<F: FnMut(&Value) -> Result<bool> + Send + 'static> Operator for Filter<F> {
         if (self.0)(&input)? { Ok(Some(input)) } else { Ok(None) }
     }
 }
+struct Batch {
+    size: usize,
+    values: Vec<Value>,
+}
+impl Operator for Batch {
+    fn apply(&mut self, input: Value) -> Result<Option<Value>> {
+        self.values.push(input);
+        if self.values.len() == self.size {
+            Ok(Some(Value::Array(std::mem::take(&mut self.values))))
+        } else {
+            Ok(None)
+        }
+    }
+    fn finish(&mut self) -> Result<Vec<Value>> {
+        if self.values.is_empty() { Ok(Vec::new()) }
+        else { Ok(vec![Value::Array(std::mem::take(&mut self.values))]) }
+    }
+}
+
+fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, mut item: Value) -> Result<Option<Value>> {
+    for operator in operators.iter_mut().skip(start) {
+        match operator.apply(item)? {
+            Some(next) => item = next,
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(item))
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Metrics { pub received: u64, pub emitted: u64, pub filtered: u64, pub elapsed: Duration }
 
@@ -29,6 +60,13 @@ impl Dataflow {
     }
     pub fn filter<F: FnMut(&Value) -> Result<bool> + Send + 'static>(mut self, f: F) -> Self {
         self.operators.push(Box::new(Filter(f))); self
+    }
+    /// Groups records into fixed-size JSON arrays. The final partial batch is
+    /// emitted when the input stream closes.
+    pub fn batch(mut self, size: usize) -> Result<Self> {
+        if size == 0 { return Err(anyhow!("batch size must be greater than zero")); }
+        self.operators.push(Box::new(Batch { size, values: Vec::with_capacity(size) }));
+        Ok(self)
     }
     /// Streams records through the graph and invokes emit as each output is ready.
     /// Both queues are bounded; a slow emitter backpressures the worker and producer.
@@ -53,16 +91,31 @@ impl Dataflow {
         let worker = thread::Builder::new().name("stratum-dataflow".into()).spawn(move || {
             let mut operators = self.operators;
             while let Ok(message) = input_rx.recv() {
-                let mut item = match message { Ok(value) => value, Err(error) => { let _ = output_tx.send(Err(error)); return; } };
-                let mut keep = true;
-                for op in &mut operators {
-                    match op.apply(item) {
-                        Ok(Some(next)) => item = next,
-                        Ok(None) => { keep = false; break; }
+                let item = match message {
+                    Ok(value) => value,
+                    Err(error) => { let _ = output_tx.send(Err(error)); return; }
+                };
+                match apply_from(&mut operators, 0, item) {
+                    Ok(Some(value)) => if output_tx.send(Ok(Some(value))).is_err() { return; },
+                    Ok(None) => if output_tx.send(Ok(None)).is_err() { return; },
+                    Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
+                }
+            }
+
+            // Flush operators in graph order. Output from an upstream flush
+            // traverses every downstream operator before that operator flushes.
+            for index in 0..operators.len() {
+                let flushed = match operators[index].finish() {
+                    Ok(values) => values,
+                    Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
+                };
+                for value in flushed {
+                    match apply_from(&mut operators, index + 1, value) {
+                        Ok(Some(value)) => if output_tx.send(Ok(Some(value))).is_err() { return; },
+                        Ok(None) => if output_tx.send(Ok(None)).is_err() { return; },
                         Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
                     }
                 }
-                if output_tx.send(Ok(if keep { Some(item) } else { None })).is_err() { return; }
             }
         })?;
 
@@ -110,6 +163,22 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test] fn zero_capacity_is_rejected() { assert!(Dataflow::new(0).is_err()); }
+    #[test] fn zero_batch_size_is_rejected() { assert!(Dataflow::new(1).unwrap().batch(0).is_err()); }
+    #[test] fn batch_emits_full_and_final_partial_batches() {
+        let (out, metrics) = Dataflow::new(2).unwrap().batch(2).unwrap()
+            .execute(vec![json!(1), json!(2), json!(3), json!(4), json!(5)]).unwrap();
+        assert_eq!(out, vec![json!([1, 2]), json!([3, 4]), json!([5])]);
+        assert_eq!((metrics.received, metrics.emitted, metrics.filtered), (5, 3, 0));
+    }
+    #[test] fn batch_output_flows_through_downstream_operators() {
+        let (out, _) = Dataflow::new(1).unwrap().batch(2).unwrap()
+            .map(|value| Ok(json!({"batch": value})))
+            .execute(vec![json!(7), json!(8), json!(9)]).unwrap();
+        assert_eq!(out, vec![
+            json!({"batch": [7, 8]}),
+            json!({"batch": [9]})
+        ]);
+    }
     #[test] fn map_then_filter_preserves_order() {
         let flow = Dataflow::new(2).unwrap()
             .map(|mut v| { let n=v["n"].as_i64().ok_or_else(|| anyhow!("missing n"))?; v["n"]=json!(n*2); Ok(v) })
