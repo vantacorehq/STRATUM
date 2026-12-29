@@ -9,6 +9,7 @@ STRATUM executes an ordered chain of stateful operators on a dedicated worker th
 - Bounded ingress via Rust sync_channel.
 - Ordered, stateful map and filter operators.
 - Fixed-size tumbling batches with final partial-batch flushing at end-of-stream.
+- Stateful fold/reduction operator that emits one aggregate after end-of-stream.
 - Operator error propagation.
 - Per-run received, emitted, filtered, and elapsed-time metrics.
 - Streaming JSON Lines CLI: records are parsed and emitted incrementally, without buffering the full input or output.
@@ -24,7 +25,7 @@ Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each inp
 
 ## Semantics and limits
 
-The runtime is a single-worker, ordered pipeline. Queue capacity bounds pending records at each runtime boundary; it does not bound the size of an individual JSON value or the memory held by a batch operator (bounded by its configured record count, not byte size). The run API can keep application-level output streaming, while execute intentionally collects its result vector. Operators execute serially. This release does not claim parallel partitioning, durable checkpoints, distributed execution, or crash recovery. Those capabilities require separate consistency protocols and will not be represented as implemented until backed by code and tests.
+The runtime is a single-worker, ordered pipeline. Its operator graph supports record transforms, filtering, tumbling batches, and stateful end-of-stream reductions. Queue capacity bounds pending records at each runtime boundary; it does not bound the size of an individual JSON value or the memory held by a batch operator (bounded by its configured record count, not byte size). The run API can keep application-level output streaming, while execute intentionally collects its result vector. Operators execute serially. This release does not claim parallel partitioning, durable checkpoints, distributed execution, or crash recovery. Those capabilities require separate consistency protocols and will not be represented as implemented until backed by code and tests.
 
 ## License
 
