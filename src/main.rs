@@ -48,7 +48,7 @@ impl<R: BufRead> Iterator for JsonLines<R> {
                             break;
                         }
                         saw_bytes = true;
-                        let newline = available.iter().position(|byte| *byte == b'\\n');
+                        let newline = available.iter().position(|byte| *byte == b'\n');
                         let take = newline.map_or(available.len(), |position| position + 1);
                         if !self.overflow {
                             let next_len = self.line.len().checked_add(take);
@@ -80,7 +80,7 @@ impl<R: BufRead> Iterator for JsonLines<R> {
                     MAX_JSON_LINE_BYTES
                 )));
             }
-            while self.line.last().is_some_and(|byte| *byte == b'\\n' || *byte == b'\\r') {
+            while self.line.last().is_some_and(|byte| *byte == b'\n' || *byte == b'\r') {
                 self.line.pop();
             }
             if self.line.iter().all(u8::is_ascii_whitespace) {
