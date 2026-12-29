@@ -97,20 +97,22 @@ impl Operator for Batch {
 
 fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, item: Value) -> Result<Vec<OperatorResult>> {
     let mut pending = vec![item];
+    let mut terminal = Vec::new();
     for operator in operators.iter_mut().skip(start) {
         let mut next = Vec::new();
         for value in pending {
             match operator.apply(value)? {
                 OperatorResult::Emit(value) => next.push(value),
                 OperatorResult::EmitMany(values) => next.extend(values),
-                OperatorResult::Drop => return Ok(vec![OperatorResult::Drop]),
-                OperatorResult::Buffered => return Ok(vec![OperatorResult::Buffered]),
+                OperatorResult::Drop => terminal.push(OperatorResult::Drop),
+                OperatorResult::Buffered => terminal.push(OperatorResult::Buffered),
             }
         }
         pending = next;
-        if pending.is_empty() { return Ok(vec![OperatorResult::Drop]); }
+        if pending.is_empty() { break; }
     }
-    Ok(pending.into_iter().map(OperatorResult::Emit).collect())
+    terminal.extend(pending.into_iter().map(OperatorResult::Emit));
+    Ok(terminal)
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -277,6 +279,15 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    #[test] fn downstream_filter_keeps_all_parallel_outputs_accounted_for() {
+        let (out, metrics) = Dataflow::new(2).unwrap()
+            .parallel_map(2, 3, |value| Ok(value)).unwrap()
+            .filter(|value| Ok(value.as_i64().unwrap_or_default() % 2 == 0))
+            .execute(vec![json!(1), json!(2), json!(3), json!(4), json!(5)]).unwrap();
+        assert_eq!(out, vec![json!(2), json!(4)]);
+        assert_eq!(metrics.emitted, 2);
+        assert_eq!(metrics.filtered, 3);
+    }
     #[test] fn parallel_map_preserves_order_and_emits_individual_records() {
         let (out, metrics) = Dataflow::new(2).unwrap()
             .parallel_map(3, 2, |value| {
