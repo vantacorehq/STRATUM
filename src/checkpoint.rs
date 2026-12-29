@@ -1,0 +1,108 @@
+use anyhow::{ensure, Context, Result};
+use serde_json::Value;
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const MAGIC: &[u8; 8] = b"STRCP01\\0";
+const HEADER_LEN: usize = 20;
+const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024 * 1024;
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Checkpoint {
+    pub sequence: u64,
+    pub input_offset: u64,
+    pub state: Value,
+}
+
+/// Durable, integrity-checked checkpoint storage.
+/// The caller owns serialization of operator state and source-offset semantics.
+pub struct CheckpointStore;
+
+impl CheckpointStore {
+    pub fn save(path: &Path, checkpoint: &Checkpoint) -> Result<()> {
+        let payload = serde_json::to_vec(checkpoint)?;
+        ensure!(payload.len() as u64 <= MAX_CHECKPOINT_BYTES, "checkpoint exceeds size limit");
+        let crc = crc32c::crc32c(&payload);
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let name = path.file_name().context("checkpoint path has no file name")?.to_string_lossy();
+        let temporary = path.with_file_name(format!(
+            ".{name}.{}.{}.tmp", std::process::id(), sequence
+        ));
+        let result = (|| -> Result<()> {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+                .with_context(|| format!("creating checkpoint temporary file {}", temporary.display()))?;
+            file.write_all(MAGIC)?;
+            file.write_all(&(payload.len() as u64).to_le_bytes())?;
+            file.write_all(&crc.to_le_bytes())?;
+            file.write_all(&payload)?;
+            file.sync_all()?;
+            fs::rename(&temporary, path)
+                .with_context(|| format!("committing checkpoint {}", path.display()))?;
+            Ok(())
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result
+    }
+
+    pub fn load(path: &Path) -> Result<Checkpoint> {
+        let mut file = fs::File::open(path)
+            .with_context(|| format!("opening checkpoint {}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(HEADER_LEN as u64 + MAX_CHECKPOINT_BYTES + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() >= HEADER_LEN, "checkpoint header is truncated");
+        ensure!(&bytes[..8] == MAGIC, "invalid checkpoint magic");
+        let length = u64::from_le_bytes(bytes[8..16].try_into()?);
+        ensure!(length <= MAX_CHECKPOINT_BYTES, "checkpoint exceeds size limit");
+        let length = usize::try_from(length).context("checkpoint length exceeds address space")?;
+        ensure!(bytes.len() == HEADER_LEN + length, "checkpoint length mismatch");
+        let expected_crc = u32::from_le_bytes(bytes[16..20].try_into()?);
+        let payload = &bytes[HEADER_LEN..];
+        ensure!(crc32c::crc32c(payload) == expected_crc, "checkpoint CRC32C mismatch");
+        Ok(serde_json::from_slice(payload).context("decoding checkpoint payload")?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("stratum-{label}-{}.checkpoint", std::process::id()))
+    }
+
+    #[test]
+    fn checkpoint_round_trips_sequence_offset_and_state() {
+        let path = path("roundtrip");
+        let checkpoint = Checkpoint { sequence: 9, input_offset: 2048, state: json!({"sum": 42}) };
+        CheckpointStore::save(&path, &checkpoint).unwrap();
+        assert_eq!(CheckpointStore::load(&path).unwrap(), checkpoint);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn checkpoint_rejects_corrupted_payload() {
+        let path = path("corrupt");
+        CheckpointStore::save(&path, &Checkpoint {
+            sequence: 1, input_offset: 1, state: json!({"value": "safe"})
+        }).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 0x40;
+        fs::write(&path, bytes).unwrap();
+        assert!(CheckpointStore::load(&path).is_err());
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn checkpoint_rejects_truncated_header() {
+        let path = path("truncated");
+        fs::write(&path, b"STRCP").unwrap();
+        assert!(CheckpointStore::load(&path).is_err());
+        let _ = fs::remove_file(path);
+    }
+}
