@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use serde_json::Value;
+use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
 use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
 #[derive(Debug)]
@@ -7,6 +8,7 @@ pub enum OperatorResult {
     Emit(Value),
     Drop,
     Buffered,
+    EmitMany(Vec<Value>),
 }
 pub trait Operator: Send + 'static {
     fn apply(&mut self, input: Value) -> Result<OperatorResult>;
@@ -44,6 +46,36 @@ impl<F: FnMut(Value, Value) -> Result<Value> + Send + 'static> Operator for Fold
     }
 }
 
+struct ParallelMap<F> {
+    batch_size: usize,
+    values: Vec<Value>,
+    map: F,
+    pool: ThreadPool,
+}
+impl<F: Fn(Value) -> Result<Value> + Send + Sync + 'static> ParallelMap<F> {
+    fn process(&mut self) -> Result<OperatorResult> {
+        let values = std::mem::take(&mut self.values);
+        let mapped: Result<Vec<Value>> = self.pool.install(|| {
+            values.into_par_iter().map(|value| (self.map)(value)).collect()
+        });
+        Ok(OperatorResult::EmitMany(mapped?))
+    }
+}
+impl<F: Fn(Value) -> Result<Value> + Send + Sync + 'static> Operator for ParallelMap<F> {
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> {
+        self.values.push(input);
+        if self.values.len() >= self.batch_size { self.process() }
+        else { Ok(OperatorResult::Buffered) }
+    }
+    fn finish(&mut self) -> Result<Vec<Value>> {
+        if self.values.is_empty() { return Ok(Vec::new()); }
+        match self.process()? {
+            OperatorResult::EmitMany(values) => Ok(values),
+            _ => unreachable!("parallel map always emits a completed batch"),
+        }
+    }
+}
+
 struct Batch {
     size: usize,
     values: Vec<Value>,
@@ -63,14 +95,22 @@ impl Operator for Batch {
     }
 }
 
-fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, mut item: Value) -> Result<OperatorResult> {
+fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, item: Value) -> Result<Vec<OperatorResult>> {
+    let mut pending = vec![item];
     for operator in operators.iter_mut().skip(start) {
-        match operator.apply(item)? {
-            OperatorResult::Emit(next) => item = next,
-            other => return Ok(other),
+        let mut next = Vec::new();
+        for value in pending {
+            match operator.apply(value)? {
+                OperatorResult::Emit(value) => next.push(value),
+                OperatorResult::EmitMany(values) => next.extend(values),
+                OperatorResult::Drop => return Ok(vec![OperatorResult::Drop]),
+                OperatorResult::Buffered => return Ok(vec![OperatorResult::Buffered]),
+            }
         }
+        pending = next;
+        if pending.is_empty() { return Ok(vec![OperatorResult::Drop]); }
     }
-    Ok(OperatorResult::Emit(item))
+    Ok(pending.into_iter().map(OperatorResult::Emit).collect())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,6 +136,24 @@ impl Dataflow {
     {
         self.operators.push(Box::new(Fold { accumulator: initial, fold, seen: false }));
         self
+    }
+    /// Maps records concurrently in bounded batches while preserving input order.
+    /// Completed batches are emitted as individual records, not as JSON arrays.
+    pub fn parallel_map<F>(mut self, workers: usize, batch_size: usize, map: F) -> Result<Self>
+    where
+        F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
+    {
+        if workers == 0 { return Err(anyhow!("parallel worker count must be greater than zero")); }
+        if batch_size == 0 { return Err(anyhow!("parallel batch size must be greater than zero")); }
+        let pool = ThreadPoolBuilder::new().num_threads(workers).build()
+            .map_err(|error| anyhow!("building parallel worker pool: {error}"))?;
+        self.operators.push(Box::new(ParallelMap {
+            batch_size,
+            values: Vec::with_capacity(batch_size),
+            map,
+            pool,
+        }));
+        Ok(self)
     }
     /// Groups records into fixed-size JSON arrays. The final partial batch is
     /// emitted when the input stream closes.
@@ -132,7 +190,9 @@ impl Dataflow {
                     Err(error) => { let _ = output_tx.send(Err(error)); return; }
                 };
                 match apply_from(&mut operators, 0, item) {
-                    Ok(result) => if output_tx.send(Ok(result)).is_err() { return; },
+                    Ok(results) => for result in results {
+                        if output_tx.send(Ok(result)).is_err() { return; }
+                    },
                     Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
                 }
             }
@@ -146,7 +206,9 @@ impl Dataflow {
                 };
                 for value in flushed {
                     match apply_from(&mut operators, index + 1, value) {
-                        Ok(result) => if output_tx.send(Ok(result)).is_err() { return; },
+                        Ok(results) => for result in results {
+                            if output_tx.send(Ok(result)).is_err() { return; }
+                        },
                         Err(error) => { let _ = output_tx.send(Err(format!("{error:#}"))); return; }
                     }
                 }
@@ -215,6 +277,20 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    #[test] fn parallel_map_preserves_order_and_emits_individual_records() {
+        let (out, metrics) = Dataflow::new(2).unwrap()
+            .parallel_map(3, 2, |value| {
+                let number = value.as_i64().ok_or_else(|| anyhow!("expected integer"))?;
+                Ok(json!(number * 10))
+            }).unwrap()
+            .execute(vec![json!(1), json!(2), json!(3), json!(4), json!(5)]).unwrap();
+        assert_eq!(out, vec![json!(10), json!(20), json!(30), json!(40), json!(50)]);
+        assert_eq!((metrics.received, metrics.emitted), (5, 5));
+    }
+    #[test] fn parallel_map_rejects_zero_workers_and_batch_size() {
+        assert!(Dataflow::new(1).unwrap().parallel_map(0, 2, Ok).is_err());
+        assert!(Dataflow::new(1).unwrap().parallel_map(2, 0, Ok).is_err());
+    }
     #[test] fn zero_batch_size_is_rejected() { assert!(Dataflow::new(1).unwrap().batch(0).is_err()); }
     #[test] fn batch_emits_full_and_final_partial_batches() {
         let (out, metrics) = Dataflow::new(2).unwrap().batch(2).unwrap()
