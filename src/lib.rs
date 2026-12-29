@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use serde_json::Value;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
+pub mod checkpoint;
 use std::{sync::mpsc, thread, time::{Duration, Instant}};
 
 #[derive(Debug)]
