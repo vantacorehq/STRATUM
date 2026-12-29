@@ -46,6 +46,7 @@ impl CheckpointStore {
         temporary.persist(path)
             .map_err(|error| error.error)
             .with_context(|| format!("committing checkpoint {}", path.display()))?;
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<Checkpoint> {
