@@ -2,7 +2,7 @@
 
 **A bounded dataflow runtime for streaming workloads.**
 
-STRATUM executes an ordered chain of stateful operators on a dedicated worker thread. Its bounded input queue makes backpressure explicit: when the consumer cannot keep up, producers block instead of allowing pending ingress to grow without bound.
+STRATUM executes an ordered chain of stateful operators on a dedicated worker thread. Bounded ingress and egress queues apply backpressure across the pipeline. The `run` API streams outputs to a sink; the `execute` convenience API collects them in memory.
 
 ## Runtime
 
@@ -10,7 +10,7 @@ STRATUM executes an ordered chain of stateful operators on a dedicated worker th
 - Ordered, stateful map and filter operators.
 - Operator error propagation.
 - Per-run received, emitted, filtered, and elapsed-time metrics.
-- JSON Lines CLI for structured records.
+- Streaming JSON Lines CLI: records are parsed and emitted incrementally, without buffering the full input or output.
 - Linux, Windows, and macOS CI.
 
 ## Build
@@ -23,7 +23,7 @@ Pipe one JSON value per line to cargo run --release -- --capacity 64. Each input
 
 ## Semantics and limits
 
-The initial runtime is a single-worker, ordered pipeline. Queue capacity bounds pending ingress records; it does not bound the size of an individual JSON value or the output vector returned by execute. Operators execute serially. This release does not claim parallel partitioning, durable checkpoints, distributed execution, or crash recovery. Those capabilities require separate consistency protocols and will not be represented as implemented until backed by code and tests.
+The initial runtime is a single-worker, ordered pipeline. Queue capacity bounds pending records at each runtime boundary; it does not bound the size of an individual JSON value. The run API can keep application-level output streaming, while execute intentionally collects its result vector. Operators execute serially. This release does not claim parallel partitioning, durable checkpoints, distributed execution, or crash recovery. Those capabilities require separate consistency protocols and will not be represented as implemented until backed by code and tests.
 
 ## License
 
