@@ -141,9 +141,10 @@ impl Dataflow {
             }
         }
         worker.join().map_err(|_| anyhow!("dataflow worker panicked"))?;
-        let received = producer.join().map_err(|_| anyhow!("ingress thread panicked"))?
-            .map_err(|error| anyhow!("input delivery failed: {error}"))?;
+        let producer_result = producer.join().map_err(|_| anyhow!("ingress thread panicked"))?;
         if let Some(error) = stream_error { return Err(anyhow!("dataflow failed: {error}")); }
+        let received = producer_result
+            .map_err(|error| anyhow!("input delivery failed: {error}"))?;
         if let Some(error) = callback_error { return Err(anyhow!("output callback failed: {error:#}")); }
         Ok(Metrics { received, emitted, filtered, elapsed: started.elapsed() })
     }
