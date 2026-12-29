@@ -30,25 +30,30 @@ impl Dataflow {
     pub fn filter<F: FnMut(&Value) -> Result<bool> + Send + 'static>(mut self, f: F) -> Self {
         self.operators.push(Box::new(Filter(f))); self
     }
-    pub fn execute<I>(self, input: I) -> Result<(Vec<Value>, Metrics)>
+    /// Streams records through the graph and invokes emit as each output is ready.
+    /// Both queues are bounded; a slow emitter backpressures the worker and producer.
+    pub fn run<I, E>(self, input: I, mut emit: E) -> Result<Metrics>
     where
-        I: IntoIterator<Item = Value> + Send + 'static,
+        I: IntoIterator<Item = Result<Value>> + Send + 'static,
         I::IntoIter: Send + 'static,
+        E: FnMut(Value) -> Result<()>,
     {
         let started = Instant::now();
-        let (input_tx, input_rx) = mpsc::sync_channel::<Value>(self.capacity);
+        let (input_tx, input_rx) = mpsc::sync_channel::<Result<Value, String>>(self.capacity);
         let (output_tx, output_rx) = mpsc::sync_channel::<Result<Option<Value>, String>>(self.capacity);
         let producer = thread::Builder::new().name("stratum-ingress".into()).spawn(move || {
             let mut sent = 0u64;
             for item in input {
-                input_tx.send(item).map_err(|_| format!("worker stopped after {sent} records"))?;
+                let item = item.map_err(|error| format!("input error after {sent} records: {error:#}"))?;
+                input_tx.send(Ok(item)).map_err(|_| format!("worker stopped after {sent} records"))?;
                 sent += 1;
             }
             Ok::<u64, String>(sent)
         })?;
         let worker = thread::Builder::new().name("stratum-dataflow".into()).spawn(move || {
             let mut operators = self.operators;
-            while let Ok(mut item) = input_rx.recv() {
+            while let Ok(message) = input_rx.recv() {
+                let mut item = match message { Ok(value) => value, Err(error) => { let _ = output_tx.send(Err(error)); return; } };
                 let mut keep = true;
                 for op in &mut operators {
                     match op.apply(item) {
@@ -61,22 +66,42 @@ impl Dataflow {
             }
         })?;
 
-        let mut values = Vec::new();
+        let mut emitted = 0u64;
         let mut filtered = 0u64;
-        let mut operator_error = None;
+        let mut callback_error = None;
+        let mut stream_error = None;
         for result in output_rx {
             match result {
-                Ok(Some(value)) => values.push(value),
+                Ok(Some(value)) => {
+                    if callback_error.is_none() {
+                        if let Err(error) = emit(value) { callback_error = Some(error); }
+                        else { emitted += 1; }
+                    }
+                }
                 Ok(None) => filtered += 1,
-                Err(error) => operator_error = Some(error),
+                Err(error) => stream_error = Some(error),
             }
         }
         worker.join().map_err(|_| anyhow!("dataflow worker panicked"))?;
-        let sent = producer.join().map_err(|_| anyhow!("ingress thread panicked"))?
+        let received = producer.join().map_err(|_| anyhow!("ingress thread panicked"))?
             .map_err(|error| anyhow!("input delivery failed: {error}"))?;
-        if let Some(error) = operator_error { return Err(anyhow!("operator failed: {error}")); }
-        let emitted = values.len() as u64;
-        Ok((values, Metrics { received: sent, emitted, filtered, elapsed: started.elapsed() }))
+        if let Some(error) = stream_error { return Err(anyhow!("dataflow failed: {error}")); }
+        if let Some(error) = callback_error { return Err(anyhow!("output callback failed: {error:#}")); }
+        Ok(Metrics { received, emitted, filtered, elapsed: started.elapsed() })
+    }
+
+    /// Convenience collector. Use run() when output must remain streaming.
+    pub fn execute<I>(self, input: I) -> Result<(Vec<Value>, Metrics)>
+    where
+        I: IntoIterator<Item = Value> + Send + 'static,
+        I::IntoIter: Send + 'static,
+    {
+        let mut values = Vec::new();
+        let metrics = self.run(input.into_iter().map(Ok), |value| {
+            values.push(value);
+            Ok(())
+        })?;
+        Ok((values, metrics))
     }
 }
 
