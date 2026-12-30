@@ -80,7 +80,11 @@ impl<R: BufRead> Iterator for JsonLines<R> {
                     MAX_JSON_LINE_BYTES
                 )));
             }
-            while self.line.last().is_some_and(|byte| *byte == b'\n' || *byte == b'\r') {
+            while self
+                .line
+                .last()
+                .is_some_and(|byte| *byte == b'\n' || *byte == b'\r')
+            {
                 self.line.pop();
             }
             if self.line.iter().all(u8::is_ascii_whitespace) {
@@ -98,7 +102,11 @@ impl<R: BufRead> Iterator for JsonLines<R> {
 }
 
 #[derive(Debug, Parser)]
-#[command(name = "stratum", version, about = "Bounded streaming JSONL dataflow runner")]
+#[command(
+    name = "stratum",
+    version,
+    about = "Bounded streaming JSONL dataflow runner"
+)]
 struct Args {
     /// Maximum records buffered at each runtime boundary.
     #[arg(long, default_value_t = 256)]
@@ -144,14 +152,22 @@ mod tests {
         let values = JsonLines::new(Cursor::new(input))
             .collect::<Result<Vec<_>>>()
             .unwrap();
-        assert_eq!(values, vec![serde_json::json!({"id": 1}), serde_json::json!({"id": 2})]);
+        assert_eq!(
+            values,
+            vec![serde_json::json!({"id": 1}), serde_json::json!({"id": 2})]
+        );
     }
 
     #[test]
     fn jsonl_reader_reports_line_number_for_malformed_json() {
         let mut input = JsonLines::new(Cursor::new(b"{}\n{bad}\n".to_vec()));
         assert!(input.next().unwrap().is_ok());
-        assert!(input.next().unwrap().unwrap_err().to_string().contains("input line 2"));
+        assert!(input
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("input line 2"));
     }
 
     #[test]
@@ -159,8 +175,16 @@ mod tests {
         let mut bytes = vec![b'x'; MAX_JSON_LINE_BYTES + 1];
         bytes.extend_from_slice(b"\n{\"ok\":true}\n");
         let mut input = JsonLines::new(Cursor::new(bytes));
-        assert!(input.next().unwrap().unwrap_err().to_string().contains("exceeds"));
-        assert_eq!(input.next().unwrap().unwrap(), serde_json::json!({"ok": true}));
+        assert!(input
+            .next()
+            .unwrap()
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds"));
+        assert_eq!(
+            input.next().unwrap().unwrap(),
+            serde_json::json!({"ok": true})
+        );
         assert!(input.next().is_none());
     }
 

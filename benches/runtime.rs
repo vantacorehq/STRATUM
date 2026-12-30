@@ -32,7 +32,10 @@ where
     for _ in 0..TRIALS {
         let trial = Instant::now();
         let completed = run()?;
-        anyhow::ensure!(completed == RECORDS, "{name} emitted {completed} records, expected {RECORDS}");
+        anyhow::ensure!(
+            completed == RECORDS,
+            "{name} emitted {completed} records, expected {RECORDS}"
+        );
         samples.push(trial.elapsed());
     }
     let total = started.elapsed();
@@ -51,7 +54,9 @@ where
 }
 
 fn input() -> Vec<Value> {
-    (0..RECORDS).map(|value| json!({"key": format!("key-{}", value % 64), "value": value})).collect()
+    (0..RECORDS)
+        .map(|value| json!({"key": format!("key-{}", value % 64), "value": value}))
+        .collect()
 }
 
 fn main() -> Result<()> {
@@ -61,7 +66,9 @@ fn main() -> Result<()> {
         Ok(output.len())
     })?;
     measure("parallel-map-4", || {
-        let (output, _) = Dataflow::new(256)?.parallel_map(4, 256, workload)?.execute(input())?;
+        let (output, _) = Dataflow::new(256)?
+            .parallel_map(4, 256, workload)?
+            .execute(input())?;
         Ok(output.len())
     })?;
     measure("keyed-parallel-map-4", || {
