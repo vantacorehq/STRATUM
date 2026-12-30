@@ -313,6 +313,7 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
                 match sink.poll_flush(context) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(error)) => {
+                        this.cancelled.store(true, Ordering::Release);
                         return Poll::Ready(Err(anyhow!("async sink flush failed: {error}")));
                     }
                     Poll::Ready(Ok(())) => {
@@ -341,10 +342,12 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
                         return Poll::Pending;
                     }
                     Poll::Ready(Err(error)) => {
+                        this.cancelled.store(true, Ordering::Release);
                         return Poll::Ready(Err(anyhow!("async sink readiness failed: {error}")));
                     }
                     Poll::Ready(Ok(())) => {
                         if let Err(error) = sink.start_send(value) {
+                            this.cancelled.store(true, Ordering::Release);
                             return Poll::Ready(Err(anyhow!(
                                 "async sink rejected output: {error}"
                             )));
