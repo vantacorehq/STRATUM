@@ -276,6 +276,7 @@ pub struct AsyncRun<S: AsyncSink + Unpin> {
     receiver: mpsc::Receiver<AsyncMessage>,
     worker: Option<thread::JoinHandle<()>>,
     sink: Option<S>,
+    pending: Option<Value>,
     metrics: Option<Metrics>,
     waker: Arc<Mutex<Option<Waker>>>,
 }
@@ -309,21 +310,27 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
                 }
             }
 
-            let sink = this.sink.as_mut().expect("async sink is present while running");
-            match sink.poll_ready(context) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    return Poll::Ready(Err(anyhow!("async sink readiness failed: {error}")));
+            if let Some(value) = this.pending.take() {
+                let sink = this.sink.as_mut().expect("async sink is present while running");
+                match sink.poll_ready(context) {
+                    Poll::Pending => {
+                        this.pending = Some(value);
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Err(error)) => {
+                        return Poll::Ready(Err(anyhow!("async sink readiness failed: {error}")));
+                    }
+                    Poll::Ready(Ok(())) => {
+                        if let Err(error) = sink.start_send(value) {
+                            return Poll::Ready(Err(anyhow!("async sink rejected output: {error}")));
+                        }
+                    }
                 }
-                Poll::Ready(Ok(())) => {}
+                continue;
             }
 
             match this.receiver.try_recv() {
-                Ok(AsyncMessage::Item(value)) => {
-                    if let Err(error) = sink.start_send(value) {
-                        return Poll::Ready(Err(anyhow!("async sink rejected output: {error}")));
-                    }
-                }
+                Ok(AsyncMessage::Item(value)) => this.pending = Some(value),
                 Ok(AsyncMessage::Done(Ok(metrics))) => this.metrics = Some(metrics),
                 Ok(AsyncMessage::Done(Err(error))) => {
                     return Poll::Ready(Err(anyhow!("async dataflow failed: {error}")));
@@ -633,6 +640,7 @@ impl Dataflow {
             receiver,
             worker: Some(worker),
             sink: Some(sink),
+            pending: None,
             metrics: None,
             waker,
         })
