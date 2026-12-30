@@ -647,7 +647,7 @@ impl Dataflow {
             .name("stratum-async-bridge".into())
             .spawn(move || {
                 let iterator_cancelled = Arc::clone(&worker_cancelled);
-                let iterator = input.into_iter();
+                let mut iterator = input.into_iter();
                 let cancellable_input = std::iter::from_fn(move || {
                     if iterator_cancelled.load(Ordering::Acquire) {
                         None
