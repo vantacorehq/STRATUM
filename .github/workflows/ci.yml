@@ -29,8 +29,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Validate deterministic SBOM generator
         run: |
-          python3 -m py_compile scripts/generate_sbom.py
-          python3 scripts/generate_sbom.py | python3 -m json.tool > /dev/null
+          python -m py_compile scripts/generate_sbom.py
+          python -c "import json, subprocess, sys; json.loads(subprocess.check_output([sys.executable, 'scripts/generate_sbom.py']))"
       - name: Run runtime throughput and latency benchmarks
         if: matrix.os == 'ubuntu-latest'
         run: cargo bench --bench runtime | tee runtime-benchmark.txt
