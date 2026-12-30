@@ -124,6 +124,13 @@ fn main() -> Result<()> {
         "release"
     };
     println!("STRATUM benchmark; profile={profile}; records={RECORDS}; trials={TRIALS}");
+    measure("std-iterator-map", || {
+        let output = input()
+            .into_iter()
+            .map(workload)
+            .collect::<Result<Vec<_>>>()?;
+        Ok(output.len())
+    })?;
     measure("serial-map", || {
         let (output, _) = Dataflow::new(256)?.map(workload).execute(input())?;
         Ok(output.len())
