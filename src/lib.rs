@@ -5,7 +5,7 @@ pub mod checkpoint;
 
 const MAX_PARALLEL_WORKERS: usize = 256;
 const MAX_BATCH_RECORDS: usize = 65_536;
-use std::{sync::mpsc, thread, time::{Duration, Instant}};
+use std::{sync::{mpsc, mpsc::{SyncSender, TrySendError}}, thread, time::{Duration, Instant}};
 
 #[derive(Debug)]
 pub enum OperatorResult {
@@ -180,6 +180,18 @@ fn apply_from(operators: &mut [Box<dyn Operator>], start: usize, item: Value) ->
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Metrics { pub received: u64, pub emitted: u64, pub filtered: u64, pub elapsed: Duration }
+
+/// A non-blocking bounded channel sink. Full and disconnected states are
+/// returned to the caller instead of waiting or silently dropping records.
+pub struct TrySendSink {
+    sender: SyncSender<Value>,
+}
+impl TrySendSink {
+    pub fn new(sender: SyncSender<Value>) -> Self { Self { sender } }
+    pub fn try_send(&self, value: Value) -> std::result::Result<(), TrySendError<Value>> {
+        self.sender.try_send(value)
+    }
+}
 
 pub struct Dataflow { capacity: usize, operators: Vec<Box<dyn Operator>> }
 impl Dataflow {
@@ -359,6 +371,18 @@ impl Dataflow {
         Ok(Metrics { received, emitted, filtered, elapsed: started.elapsed() })
     }
 
+    /// Runs into a bounded channel without blocking the sink callback.
+    /// A full or disconnected channel aborts the run with an explicit error.
+    pub fn run_try_send<I>(self, input: I, sink: TrySendSink) -> Result<Metrics>
+    where
+        I: IntoIterator<Item = Result<Value>> + Send + 'static,
+        I::IntoIter: Send + 'static,
+    {
+        self.run(input, move |value| {
+            sink.try_send(value).map_err(|error| anyhow!("non-blocking sink rejected output: {error}"))
+        })
+    }
+
     /// Convenience collector. Use run() when output must remain streaming.
     pub fn execute<I>(self, input: I) -> Result<(Vec<Value>, Metrics)>
     where
@@ -533,6 +557,21 @@ mod tests {
             .run(vec![Ok(json!(1))], |_| Err(anyhow!("sink unavailable")));
         assert!(result.unwrap_err().to_string().contains("output callback failed"));
     }
+    #[test] fn nonblocking_sink_reports_full_channel_without_waiting() {
+        let (sender, _receiver) = mpsc::sync_channel(1);
+        sender.try_send(json!("occupied")).unwrap();
+        let sink = TrySendSink::new(sender);
+        let result = Dataflow::new(1).unwrap().run_try_send(vec![Ok(json!(1))], sink);
+        assert!(result.unwrap_err().to_string().contains("non-blocking sink rejected output"));
+    }
+
+    #[test] fn nonblocking_sink_reports_disconnected_receiver() {
+        let (sender, receiver) = mpsc::sync_channel(1);
+        drop(receiver);
+        let sink = TrySendSink::new(sender);
+        assert!(sink.try_send(json!(1)).is_err());
+    }
+
     #[test] fn empty_input_is_valid() {
         let (out,m)=Dataflow::new(1).unwrap().execute(Vec::new()).unwrap();
         assert!(out.is_empty()); assert_eq!(m.received,0);
