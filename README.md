@@ -25,7 +25,7 @@ Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targ
 
 ## Parallel execution example
 
-Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for serial, parallel, and keyed-parallel throughput plus p50/p99 per-trial latency. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for serial, parallel, and keyed-parallel throughput plus p50/p99 per-trial latency. CI runs the release benchmark on Ubuntu and uploads the raw measurements as the `stratum-runtime-benchmarks` artifact; debug-profile numbers emitted by `cargo test --all-targets` are not release benchmark claims. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
 
 ## CLI
 
