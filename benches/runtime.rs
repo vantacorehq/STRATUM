@@ -1,7 +1,14 @@
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
-use stratum::Dataflow;
+use std::{
+    convert::Infallible,
+    future::Future,
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
+    thread,
+    time::{Duration, Instant},
+};
+use stratum::{AsyncSink, Dataflow};
 
 const RECORDS: usize = 8_192;
 const TRIALS: usize = 25;
@@ -59,6 +66,51 @@ fn input() -> Vec<Value> {
         .collect()
 }
 
+struct CountSink {
+    count: usize,
+}
+
+impl AsyncSink for CountSink {
+    type Error = Infallible;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn start_send(&mut self, _value: Value) -> std::result::Result<(), Self::Error> {
+        self.count += 1;
+        Ok(())
+    }
+
+    fn poll_flush(&mut self, _context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct ThreadWake(thread::Thread);
+
+impl Wake for ThreadWake {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(ThreadWake(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = Box::pin(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(output) => return output,
+            Poll::Pending => thread::park_timeout(Duration::from_millis(100)),
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let profile = if cfg!(debug_assertions) {
         "debug"
@@ -86,6 +138,14 @@ fn main() -> Result<()> {
             )?
             .execute(input())?;
         Ok(output.len())
+    })?;
+    measure("async-sink-map", || {
+        let sink = CountSink { count: 0 };
+        let future = Dataflow::new(256)?
+            .map(workload)
+            .run_async(input().into_iter().map(Ok), sink)?;
+        let (sink, _) = block_on(future)?;
+        Ok(sink.count)
     })?;
     Ok(())
 }
