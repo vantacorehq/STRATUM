@@ -30,7 +30,8 @@ fn main() -> Result<()> {
         (0, 0, 0)
     };
 
-    for value in offset..stop_after {
+    let start_offset = offset;
+    for value in start_offset..stop_after {
         sum += value;
         offset = value + 1;
         if offset % 10 == 0 || offset == stop_after {
