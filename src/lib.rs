@@ -678,6 +678,79 @@ impl Dataflow {
 mod tests {
     use super::*;
     use serde_json::json;
+    struct TestWake(thread::Thread);
+
+    impl std::task::Wake for TestWake {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    struct RecordingSink {
+        values: Vec<Value>,
+        pending_once: bool,
+    }
+
+    impl AsyncSink for RecordingSink {
+        type Error = std::convert::Infallible;
+
+        fn poll_ready(
+            &mut self,
+            context: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            if self.pending_once {
+                self.pending_once = false;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        fn start_send(&mut self, value: Value) -> std::result::Result<(), Self::Error> {
+            self.values.push(value);
+            Ok(())
+        }
+
+        fn poll_flush(
+            &mut self,
+            _context: &mut Context<'_>,
+        ) -> Poll<std::result::Result<(), Self::Error>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn async_sink_streams_records_and_observes_backpressure() {
+        let sink = RecordingSink {
+            values: Vec::new(),
+            pending_once: true,
+        };
+        let input = vec![Ok(json!(1)), Ok(json!(2)), Ok(json!(3))];
+        let mut future = Box::pin(
+            Dataflow::new(1)
+                .unwrap()
+                .map(|value| Ok(json!(value.as_i64().unwrap() * 2)))
+                .run_async(input, sink)
+                .unwrap(),
+        );
+        let waker = std::task::Waker::from(std::sync::Arc::new(TestWake(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let (sink, metrics) = loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(result) => break result.unwrap(),
+                Poll::Pending => thread::park_timeout(Duration::from_millis(100)),
+            }
+        };
+        assert_eq!(sink.values, vec![json!(2), json!(4), json!(6)]);
+        assert_eq!(metrics.received, 3);
+        assert_eq!(metrics.emitted, 3);
+    }
+
     #[test]
     fn zero_capacity_is_rejected() {
         assert!(Dataflow::new(0).is_err());
