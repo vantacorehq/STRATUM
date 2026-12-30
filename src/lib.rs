@@ -605,6 +605,7 @@ impl Dataflow {
         let completion_sender = sender.clone();
         let waker = Arc::new(Mutex::new(None::<Waker>));
         let worker_waker = Arc::clone(&waker);
+        let completion_waker = Arc::clone(&waker);
         let worker = thread::Builder::new()
             .name("stratum-async-bridge".into())
             .spawn(move || {
@@ -622,7 +623,7 @@ impl Dataflow {
                 .map_err(|error| format!("{error:#}"));
                 let _ = completion_sender.send(AsyncMessage::Done(result));
                 // A final wake publishes completion even when no more items exist.
-                if let Ok(slot) = waker.lock() {
+                if let Ok(slot) = completion_waker.lock() {
                     if let Some(waker) = slot.as_ref() {
                         waker.wake_by_ref();
                     }
