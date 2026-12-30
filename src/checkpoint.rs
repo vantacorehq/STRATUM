@@ -264,6 +264,26 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_rejects_crc32c_mismatch() {
+        let path = path("crc-mismatch");
+        CheckpointStore::save(
+            &path,
+            &Checkpoint {
+                sequence: 1,
+                input_offset: 1,
+                state: json!({"payload": "crc"}),
+            },
+        )
+        .unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[16] ^= 0x80;
+        fs::write(&path, bytes).unwrap();
+        let error = CheckpointStore::load(&path).unwrap_err();
+        assert!(error.to_string().contains("CRC32C mismatch"));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn checkpoint_rejects_truncated_header() {
         let path = path("truncated");
         fs::write(&path, b"STRCP").unwrap();
