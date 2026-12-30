@@ -54,7 +54,7 @@ The coordinator remains single-threaded and preserves graph order. `parallel_map
 
 The repository commits `Cargo.lock` and runs tests and Clippy with `--locked`. The standard-library-only `scripts/generate_sbom.py` emits a deterministic CycloneDX 1.5 inventory from Cargo metadata and lockfile checksums.
 
-Pushing a `v*` tag starts the release workflow. It builds the CLI twice with pinned inputs and normalized source paths, rejects byte differences, then publishes the binary, SBOM, and a verified `SHA256SUMS` file. Reproducibility is only claimed for a release after that comparison succeeds.
+Pushing a `v*` tag starts the release workflow. It builds the CLI twice with pinned inputs and normalized source paths, rejects byte differences, then publishes the binary, SBOM, and a verified `SHA256SUMS` file. The comparison proves same-runner byte identity for that source revision, lockfile, and installed Rust toolchain. It does not claim cross-platform or cross-toolchain bit identity; the workflow currently uses the runner's stable toolchain.
 
 ## License
 
