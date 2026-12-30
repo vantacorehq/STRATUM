@@ -58,7 +58,7 @@ struct ParallelMap<F> {
 }
 impl<F: Fn(Value) -> Result<Value> + Send + Sync + 'static> ParallelMap<F> {
     fn process(&mut self) -> Result<OperatorResult> {
-        let values = std::mem::take(&mut self.values);
+        let values = std::mem::replace(&mut self.values, Vec::with_capacity(self.batch_size));
         let mapped: Result<Vec<Value>> = self.pool.install(|| {
             values.into_par_iter().map(|value| (self.map)(value)).collect()
         });
@@ -147,14 +147,14 @@ impl Operator for Batch {
     fn apply(&mut self, input: Value) -> Result<OperatorResult> {
         self.values.push(input);
         if self.values.len() == self.size {
-            Ok(OperatorResult::Emit(Value::Array(std::mem::take(&mut self.values))))
+            Ok(OperatorResult::Emit(Value::Array(std::mem::replace(&mut self.values, Vec::with_capacity(self.size)))))
         } else {
             Ok(OperatorResult::Buffered)
         }
     }
     fn finish(&mut self) -> Result<Vec<Value>> {
         if self.values.is_empty() { Ok(Vec::new()) }
-        else { Ok(vec![Value::Array(std::mem::take(&mut self.values))]) }
+        else { Ok(vec![Value::Array(std::mem::replace(&mut self.values, Vec::with_capacity(self.size)))]) }
     }
 }
 
