@@ -9,6 +9,8 @@ STRATUM executes an ordered operator graph with bounded ingress and egress backp
 - Bounded ingress via Rust sync_channel.
 - Ordered, stateful map and filter operators.
 - Bounded parallel-map stage with configurable worker count and batch size; output order is deterministic.
+- Stable keyed sharding: records sharing a key are assigned to the same shard and processed serially within that shard while independent shards execute concurrently.
+- Non-blocking bounded-channel sink adapter that returns explicit full/disconnected errors instead of waiting or dropping records.
 - Fixed-size tumbling batches with final partial-batch flushing at end-of-stream.
 - Stateful fold/reduction operator that emits one aggregate after end-of-stream.
 - Operator error propagation.
@@ -23,7 +25,7 @@ Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targ
 
 ## Parallel execution example
 
-Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; they are not published benchmark claims.
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for serial, parallel, and keyed-parallel throughput plus p50/p99 per-trial latency. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
 
 ## CLI
 
@@ -31,7 +33,7 @@ Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each inp
 
 ## Semantics and limits
 
-The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. Worker count is capped at 256 and batch size at 65,536 records to prevent unbounded resource requests. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
+The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. `keyed_parallel_map` partitions each batch using a stable FNV-1a key hash, processes each shard sequentially, and runs shards concurrently. `run_try_send` is a non-blocking bounded-channel adapter: it fails explicitly when the sink is full or disconnected. Worker count is capped at 256 and batch size at 65,536 records to prevent unbounded resource requests. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
 
 ## License
 
