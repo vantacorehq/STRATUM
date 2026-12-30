@@ -26,7 +26,21 @@ Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targ
 
 ## Parallel execution example
 
-Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for a native iterator baseline plus serial, parallel, keyed-parallel, and async-sink throughput and p50/p99 per-trial latency over 101 measured trials per workload. CI runs the release benchmark on Ubuntu and uploads the raw measurements as the `stratum-runtime-benchmarks` artifact; debug-profile numbers emitted by `cargo test --all-targets` are not release benchmark claims. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for a native iterator baseline plus serial, parallel, keyed-parallel, and async-sink throughput and p50/p99 per-trial latency over 5 warmups followed by 101 measured trials per workload. CI runs the release benchmark on Ubuntu and uploads the raw measurements as the `stratum-runtime-benchmarks` artifact; debug-profile numbers emitted by `cargo test --all-targets` are not release benchmark claims. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
+
+## Measured reference run
+
+A GitHub-hosted Ubuntu release run on 2026-12-30 used 5 warmups and 101 measured trials of 8,192 records each. Throughput is averaged over the measured run; p50/p99 are wall-clock times for one 8,192-record trial.
+
+| Mode | Throughput | p50 | p99 |
+|---|---:|---:|---:|
+| Native iterator baseline | 2,030,886 records/s | 4.027 ms | 4.187 ms |
+| STRATUM serial map | 373,993 records/s | 21.988 ms | 24.441 ms |
+| Parallel map, 4 workers | 1,219,511 records/s | 6.632 ms | 9.493 ms |
+| Keyed parallel map, 4 workers | 1,219,975 records/s | 6.705 ms | 7.409 ms |
+| Async sink map | 493,994 records/s | 16.488 ms | 19.348 ms |
+
+The native iterator is the lower-overhead reference, not a competing streaming runtime. These figures show the cost of bounded queues and async bridging, and the gain from parallelizing this CPU-heavy transform; they are a single runner sample, not portable performance guarantees.
 
 ## CLI
 
