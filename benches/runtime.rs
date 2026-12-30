@@ -73,7 +73,10 @@ struct CountSink {
 impl AsyncSink for CountSink {
     type Error = Infallible;
 
-    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+    fn poll_ready(
+        &mut self,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
 
@@ -82,7 +85,10 @@ impl AsyncSink for CountSink {
         Ok(())
     }
 
-    fn poll_flush(&mut self, _context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>> {
+    fn poll_flush(
+        &mut self,
+        _context: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>> {
         Poll::Ready(Ok(()))
     }
 }

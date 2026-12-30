@@ -9,9 +9,9 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
-        Arc, Mutex,
         mpsc,
         mpsc::{SyncSender, TrySendError},
+        Arc, Mutex,
     },
     task::{Context, Poll, Waker},
     thread,
@@ -261,9 +261,15 @@ impl TrySendSink {
 pub trait AsyncSink {
     type Error: std::fmt::Display;
 
-    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>>;
+    fn poll_ready(
+        &mut self,
+        context: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>>;
     fn start_send(&mut self, value: Value) -> std::result::Result<(), Self::Error>;
-    fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>>;
+    fn poll_flush(
+        &mut self,
+        context: &mut Context<'_>,
+    ) -> Poll<std::result::Result<(), Self::Error>>;
 }
 
 enum AsyncMessage {
@@ -292,7 +298,10 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
 
         loop {
             if let Some(metrics) = this.metrics {
-                let sink = this.sink.as_mut().expect("async sink is present until completion");
+                let sink = this
+                    .sink
+                    .as_mut()
+                    .expect("async sink is present until completion");
                 match sink.poll_flush(context) {
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(error)) => {
@@ -304,14 +313,20 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
                                 return Poll::Ready(Err(anyhow!("async dataflow worker panicked")));
                             }
                         }
-                        let sink = this.sink.take().expect("async sink is present until completion");
+                        let sink = this
+                            .sink
+                            .take()
+                            .expect("async sink is present until completion");
                         return Poll::Ready(Ok((sink, metrics)));
                     }
                 }
             }
 
             if let Some(value) = this.pending.take() {
-                let sink = this.sink.as_mut().expect("async sink is present while running");
+                let sink = this
+                    .sink
+                    .as_mut()
+                    .expect("async sink is present while running");
                 match sink.poll_ready(context) {
                     Poll::Pending => {
                         this.pending = Some(value);
@@ -322,7 +337,9 @@ impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
                     }
                     Poll::Ready(Ok(())) => {
                         if let Err(error) = sink.start_send(value) {
-                            return Poll::Ready(Err(anyhow!("async sink rejected output: {error}")));
+                            return Poll::Ready(Err(anyhow!(
+                                "async sink rejected output: {error}"
+                            )));
                         }
                     }
                 }
@@ -616,18 +633,19 @@ impl Dataflow {
         let worker = thread::Builder::new()
             .name("stratum-async-bridge".into())
             .spawn(move || {
-                let result = self.run(input, move |value| {
-                    sender
-                        .send(AsyncMessage::Item(value))
-                        .map_err(|_| anyhow!("async sink receiver was dropped"))?;
-                    if let Ok(slot) = worker_waker.lock() {
-                        if let Some(waker) = slot.as_ref() {
-                            waker.wake_by_ref();
+                let result = self
+                    .run(input, move |value| {
+                        sender
+                            .send(AsyncMessage::Item(value))
+                            .map_err(|_| anyhow!("async sink receiver was dropped"))?;
+                        if let Ok(slot) = worker_waker.lock() {
+                            if let Some(waker) = slot.as_ref() {
+                                waker.wake_by_ref();
+                            }
                         }
-                    }
-                    Ok(())
-                })
-                .map_err(|error| format!("{error:#}"));
+                        Ok(())
+                    })
+                    .map_err(|error| format!("{error:#}"));
                 let _ = completion_sender.send(AsyncMessage::Done(result));
                 // A final wake publishes completion even when no more items exist.
                 if let Ok(slot) = completion_waker.lock() {
