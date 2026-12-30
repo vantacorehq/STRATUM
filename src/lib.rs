@@ -450,6 +450,34 @@ mod tests {
         assert_eq!(out, vec![json!(10), json!(20), json!(30), json!(40), json!(50)]);
         assert_eq!((metrics.received, metrics.emitted), (5, 5));
     }
+    #[test] fn parallel_map_propagates_worker_errors() {
+        let result = Dataflow::new(1).unwrap()
+            .parallel_map(2, 3, |value| {
+                if value == json!(2) { Err(anyhow!("parallel transform rejected input")) }
+                else { Ok(value) }
+            }).unwrap()
+            .execute(vec![json!(1), json!(2), json!(3)]);
+        assert!(result.unwrap_err().to_string().contains("parallel transform rejected input"));
+    }
+
+    #[test] fn keyed_parallel_map_runs_distinct_shards_concurrently() {
+        use std::sync::{Arc, Barrier};
+        let workers = 2;
+        let first = "partition-a".to_string();
+        let second = (0..100).map(|index| format!("partition-{index}"))
+            .find(|candidate| stable_shard(candidate, workers) != stable_shard(&first, workers))
+            .unwrap();
+        let barrier = Arc::new(Barrier::new(workers));
+        let gate = Arc::clone(&barrier);
+        let input = vec![json!({"key":first}), json!({"key":second})];
+        let (output, _) = Dataflow::new(1).unwrap()
+            .keyed_parallel_map(workers, 2,
+                |value| Ok(value["key"].as_str().unwrap().to_owned()),
+                move |value| { gate.wait(); Ok(value) })
+            .unwrap().execute(input).unwrap();
+        assert_eq!(output.len(), 2);
+    }
+
     #[test] fn parallel_map_rejects_zero_workers_and_batch_size() {
         assert!(Dataflow::new(1).unwrap().parallel_map(0, 2, Ok).is_err());
         assert!(Dataflow::new(1).unwrap().parallel_map(2, 0, Ok).is_err());
