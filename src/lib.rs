@@ -1303,7 +1303,8 @@ mod tests {
             .map(|index| ((index * 7919) % 2001) as i64 - 1000)
             .collect::<Vec<_>>();
         let expected: i64 = values.iter().sum();
-        let input = values.iter().copied().map(json).collect::<Vec<_>>();
+        let input = values.iter().copied().map(|value| json!(value))
+            .collect::<Vec<_>>();
         let (output, metrics) = Dataflow::new(7)
             .unwrap()
             .fold(json!(0), |acc, value| {
