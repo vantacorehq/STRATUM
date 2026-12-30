@@ -559,6 +559,21 @@ mod tests {
         );
     }
     #[test]
+    fn fold_propagates_accumulator_errors() {
+        let result = Dataflow::new(1)
+            .unwrap()
+            .fold(json!(0), |_, value| {
+                if value == json!("bad") {
+                    Err(anyhow!("fold rejected input"))
+                } else {
+                    Ok(value)
+                }
+            })
+            .execute(vec![json!(1), json!("bad")]);
+        assert!(result.unwrap_err().to_string().contains("fold rejected input"));
+    }
+
+    #[test]
     fn fold_emits_nothing_for_empty_input() {
         let (out, _) = Dataflow::new(1)
             .unwrap()
