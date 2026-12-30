@@ -23,6 +23,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --all-targets
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run runtime throughput and latency benchmarks
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo bench --bench runtime | tee runtime-benchmark.txt
+      - name: Upload benchmark results
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: stratum-runtime-benchmarks
+          path: runtime-benchmark.txt
+          retention-days: 30
       - name: Commit initial Cargo lockfile
         shell: bash
         run: |
