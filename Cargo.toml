@@ -15,3 +15,7 @@ rayon = "1.10"
 crc32c = "0.6"
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+
+[[bench]]
+name = "runtime"
+harness = false
