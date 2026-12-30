@@ -813,11 +813,11 @@ mod tests {
             values: Vec::new(),
             pending_once: false,
         };
-        let mut future = std::pin::pin!(
+        let mut future = Box::pin(
             Dataflow::new(2)
                 .unwrap()
                 .run_async(input, sink)
-                .unwrap()
+                .unwrap(),
         );
         let waker = std::task::Waker::from(Arc::new(TestWake(thread::current())));
         let mut context = Context::from_waker(&waker);
