@@ -1253,6 +1253,85 @@ mod tests {
     }
 
     #[test]
+    fn parallel_map_preserves_order_across_worker_and_batch_boundaries() {
+        let input = (0..257).map(|value| json!(value)).collect::<Vec<_>>();
+        let expected = (0..257).map(|value| json!(value * 3)).collect::<Vec<_>>();
+        for workers in [1, 2, 4, 8] {
+            for batch_size in [1, 2, 7, 32, 128] {
+                let (output, metrics) = Dataflow::new(3)
+                    .unwrap()
+                    .parallel_map(workers, batch_size, |value| {
+                        Ok(json!(value.as_i64().unwrap() * 3))
+                    })
+                    .unwrap()
+                    .execute(input.clone())
+                    .unwrap();
+                assert_eq!(output, expected, "workers={workers}, batch={batch_size}");
+                assert_eq!(metrics.received, 257);
+                assert_eq!(metrics.emitted, 257);
+            }
+        }
+    }
+
+    #[test]
+    fn tumbling_batches_cover_each_input_once_for_all_small_batch_sizes() {
+        let input = (0..53).map(|value| json!(value)).collect::<Vec<_>>();
+        for size in 1..=17 {
+            let (batches, metrics) = Dataflow::new(2)
+                .unwrap()
+                .batch(size)
+                .unwrap()
+                .execute(input.clone())
+                .unwrap();
+            let flattened = batches
+                .iter()
+                .flat_map(|batch| batch.as_array().unwrap().iter().cloned())
+                .collect::<Vec<_>>();
+            assert_eq!(flattened, input, "batch size={size}");
+            assert_eq!(metrics.received, 53);
+            assert_eq!(metrics.emitted, batches.len() as u64);
+            assert!(batches.iter().all(|batch| {
+                let length = batch.as_array().unwrap().len();
+                length > 0 && length <= size
+            }));
+        }
+    }
+
+    #[test]
+    fn fold_matches_reference_sum_for_deterministic_adversarial_values() {
+        let values = (0..4096)
+            .map(|index| ((index * 7919) % 2001) as i64 - 1000)
+            .collect::<Vec<_>>();
+        let expected: i64 = values.iter().sum();
+        let input = values.iter().copied().map(json).collect::<Vec<_>>();
+        let (output, metrics) = Dataflow::new(7)
+            .unwrap()
+            .fold(json!(0), |acc, value| {
+                let current = acc.as_i64().ok_or_else(|| anyhow!("invalid accumulator"))?;
+                let next = value.as_i64().ok_or_else(|| anyhow!("invalid input"))?;
+                current
+                    .checked_add(next)
+                    .map(|sum| json!(sum))
+                    .ok_or_else(|| anyhow!("sum overflow"))
+            })
+            .execute(input)
+            .unwrap();
+        assert_eq!(output, vec![json!(expected)]);
+        assert_eq!(metrics.received, 4096);
+        assert_eq!(metrics.emitted, 1);
+    }
+
+    #[test]
+    fn callback_failure_under_backpressure_returns_without_deadlock() {
+        let input = (0..20_000).map(|value| Ok(json!(value))).collect::<Vec<_>>();
+        let result = Dataflow::new(1).unwrap().run(input, |_| Err(anyhow!("sink closed")));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("output callback failed"));
+    }
+
+    #[test]
     fn empty_input_is_valid() {
         let (out, m) = Dataflow::new(1).unwrap().execute(Vec::new()).unwrap();
         assert!(out.is_empty());
