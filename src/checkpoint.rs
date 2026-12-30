@@ -85,7 +85,7 @@ impl CheckpointStore {
             crc32c::crc32c(payload) == expected_crc,
             "checkpoint CRC32C mismatch"
         );
-        Ok(serde_json::from_slice(payload).context("decoding checkpoint payload")?)
+        serde_json::from_slice(payload).context("decoding checkpoint payload")
     }
 }
 
