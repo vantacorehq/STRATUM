@@ -80,6 +80,65 @@ impl<F: Fn(Value) -> Result<Value> + Send + Sync + 'static> Operator for Paralle
     }
 }
 
+struct KeyedParallelMap<K, F> {
+    batch_size: usize,
+    values: Vec<Value>,
+    key: K,
+    map: F,
+    pool: ThreadPool,
+}
+impl<K, F> KeyedParallelMap<K, F>
+where
+    K: Fn(&Value) -> Result<String> + Send + Sync + 'static,
+    F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
+{
+    fn process(&mut self) -> Result<OperatorResult> {
+        let values = std::mem::take(&mut self.values);
+        let mut shards: Vec<Vec<(usize, Value)>> =
+            (0..self.pool.current_num_threads()).map(|_| Vec::new()).collect();
+        for (sequence, value) in values.into_iter().enumerate() {
+            let key = (self.key)(&value)?;
+            let shard = stable_shard(&key, shards.len());
+            shards[shard].push((sequence, value));
+        }
+        let completed: Result<Vec<Vec<(usize, Value)>>> = self.pool.install(|| {
+            shards.into_par_iter().map(|shard| {
+                shard.into_iter().map(|(sequence, value)| {
+                    (self.map)(value).map(|mapped| (sequence, mapped))
+                }).collect::<Result<Vec<_>>>()
+            }).collect()
+        });
+        let mut ordered = completed?.into_iter().flatten().collect::<Vec<_>>();
+        ordered.sort_unstable_by_key(|(sequence, _)| *sequence);
+        Ok(OperatorResult::EmitMany(ordered.into_iter().map(|(_, value)| value).collect()))
+    }
+}
+impl<K, F> Operator for KeyedParallelMap<K, F>
+where
+    K: Fn(&Value) -> Result<String> + Send + Sync + 'static,
+    F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
+{
+    fn apply(&mut self, input: Value) -> Result<OperatorResult> {
+        self.values.push(input);
+        if self.values.len() >= self.batch_size { self.process() }
+        else { Ok(OperatorResult::Buffered) }
+    }
+    fn finish(&mut self) -> Result<Vec<Value>> {
+        if self.values.is_empty() { return Ok(Vec::new()); }
+        match self.process()? {
+            OperatorResult::EmitMany(values) => Ok(values),
+            _ => Err(anyhow!("keyed parallel map violated its batch emission contract")),
+        }
+    }
+}
+
+fn stable_shard(key: &str, shard_count: usize) -> usize {
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    (hash % shard_count as u64) as usize
+}
+
 struct Batch {
     size: usize,
     values: Vec<Value>,
@@ -165,6 +224,38 @@ impl Dataflow {
         }));
         Ok(self)
     }
+    /// Partitions records by a stable key hash and processes each shard serially.
+    /// Different shards execute concurrently; order is preserved within every key
+    /// and the stage restores input order before forwarding the batch.
+    pub fn keyed_parallel_map<K, F>(
+        mut self,
+        workers: usize,
+        batch_size: usize,
+        key: K,
+        map: F,
+    ) -> Result<Self>
+    where
+        K: Fn(&Value) -> Result<String> + Send + Sync + 'static,
+        F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
+    {
+        if workers == 0 || workers > MAX_PARALLEL_WORKERS {
+            return Err(anyhow!("keyed parallel worker count must be in 1..={MAX_PARALLEL_WORKERS}"));
+        }
+        if batch_size == 0 || batch_size > MAX_BATCH_RECORDS {
+            return Err(anyhow!("keyed parallel batch size must be in 1..={MAX_BATCH_RECORDS}"));
+        }
+        let pool = ThreadPoolBuilder::new().num_threads(workers).build()
+            .map_err(|error| anyhow!("building keyed worker pool: {error}"))?;
+        self.operators.push(Box::new(KeyedParallelMap {
+            batch_size,
+            values: Vec::with_capacity(batch_size),
+            key,
+            map,
+            pool,
+        }));
+        Ok(self)
+    }
+
     /// Groups records into fixed-size JSON arrays. The final partial batch is
     /// emitted when the input stream closes.
     pub fn batch(mut self, size: usize) -> Result<Self> {
@@ -252,7 +343,7 @@ impl Dataflow {
                     for value in values {
                         if callback_error.is_none() {
                             if let Err(error) = emit(value) { callback_error = Some(error); }
-                            else { emitted += 1; }
+                            else { emitted = emitted.saturating_add(1); }
                         }
                     }
                 }
@@ -339,6 +430,43 @@ mod tests {
         assert!(Dataflow::new(1).unwrap().parallel_map(0, 2, Ok).is_err());
         assert!(Dataflow::new(1).unwrap().parallel_map(2, 0, Ok).is_err());
     }
+    #[test] fn keyed_parallel_map_preserves_order_for_each_key() {
+        let input = vec![
+            json!({"key":"a","seq":0}), json!({"key":"b","seq":1}),
+            json!({"key":"a","seq":2}), json!({"key":"b","seq":3}),
+            json!({"key":"a","seq":4}), json!({"key":"c","seq":5}),
+        ];
+        let (output, _) = Dataflow::new(2).unwrap()
+            .keyed_parallel_map(3, 4,
+                |value| Ok(value["key"].as_str().unwrap().to_owned()),
+                |value| Ok(json!({"key":value["key"],"seq":value["seq"],"done":true})))
+            .unwrap()
+            .execute(input).unwrap();
+        let a = output.iter().filter(|value| value["key"] == "a")
+            .map(|value| value["seq"].as_i64().unwrap()).collect::<Vec<_>>();
+        let b = output.iter().filter(|value| value["key"] == "b")
+            .map(|value| value["seq"].as_i64().unwrap()).collect::<Vec<_>>();
+        assert_eq!(a, vec![0, 2, 4]);
+        assert_eq!(b, vec![1, 3]);
+    }
+
+    #[test] fn keyed_parallel_map_flushes_partial_final_batch() {
+        let (output, _) = Dataflow::new(1).unwrap()
+            .keyed_parallel_map(2, 8,
+                |value| Ok(value["key"].as_str().unwrap().to_owned()),
+                |value| Ok(value))
+            .unwrap()
+            .execute(vec![json!({"key":"x","n":1}), json!({"key":"x","n":2})]).unwrap();
+        assert_eq!(output.len(), 2);
+    }
+
+    #[test] fn keyed_parallel_map_rejects_invalid_limits() {
+        let flow = Dataflow::new(1).unwrap();
+        assert!(flow.keyed_parallel_map(0, 1, |_| Ok("k".into()), Ok).is_err());
+        let flow = Dataflow::new(1).unwrap();
+        assert!(flow.keyed_parallel_map(1, 0, |_| Ok("k".into()), Ok).is_err());
+    }
+
     #[test] fn oversized_parallel_resources_are_rejected() {
         assert!(Dataflow::new(1).unwrap()
             .parallel_map(MAX_PARALLEL_WORKERS + 1, 1, Ok).is_err());
@@ -390,7 +518,7 @@ mod tests {
     #[test] fn run_propagates_input_errors() {
         let input = vec![Ok(json!(1)), Err(anyhow!("bad input record"))];
         let result = Dataflow::new(1).unwrap().run(input, |_| Ok(()));
-        assert!(result.unwrap_err().to_string().contains("input delivery failed"));
+        assert!(result.unwrap_err().to_string().contains("bad input record"));
     }
     #[test] fn input_error_does_not_flush_partial_batch() {
         let input = vec![Ok(json!(1)), Err(anyhow!("malformed record"))];
