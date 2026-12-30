@@ -6,10 +6,14 @@ pub mod checkpoint;
 const MAX_PARALLEL_WORKERS: usize = 256;
 const MAX_BATCH_RECORDS: usize = 65_536;
 use std::{
+    future::Future,
+    pin::Pin,
     sync::{
+        Arc, Mutex,
         mpsc,
         mpsc::{SyncSender, TrySendError},
     },
+    task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
 };
@@ -249,6 +253,87 @@ impl TrySendSink {
     }
     pub fn try_send(&self, value: Value) -> std::result::Result<(), TrySendError<Value>> {
         self.sender.try_send(value)
+    }
+}
+
+/// Runtime-independent asynchronous sink contract. Implementations must
+/// wake the supplied task when pending operations can make progress.
+pub trait AsyncSink {
+    type Error: std::fmt::Display;
+
+    fn poll_ready(&mut self, context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>>;
+    fn start_send(&mut self, value: Value) -> std::result::Result<(), Self::Error>;
+    fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<std::result::Result<(), Self::Error>>;
+}
+
+enum AsyncMessage {
+    Item(Value),
+    Done(std::result::Result<Metrics, String>),
+}
+
+/// Future returned by the asynchronous dataflow adapter.
+pub struct AsyncRun<S: AsyncSink + Unpin> {
+    receiver: mpsc::Receiver<AsyncMessage>,
+    worker: Option<thread::JoinHandle<()>>,
+    sink: Option<S>,
+    metrics: Option<Metrics>,
+    waker: Arc<Mutex<Option<Waker>>>,
+}
+
+impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
+    type Output = Result<(S, Metrics)>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        if let Ok(mut slot) = this.waker.lock() {
+            *slot = Some(context.waker().clone());
+        }
+
+        loop {
+            if let Some(metrics) = this.metrics {
+                let sink = this.sink.as_mut().expect("async sink is present until completion");
+                match sink.poll_flush(context) {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(error)) => {
+                        return Poll::Ready(Err(anyhow!("async sink flush failed: {error}")));
+                    }
+                    Poll::Ready(Ok(())) => {
+                        if let Some(worker) = this.worker.take() {
+                            if worker.join().is_err() {
+                                return Poll::Ready(Err(anyhow!("async dataflow worker panicked")));
+                            }
+                        }
+                        let sink = this.sink.take().expect("async sink is present until completion");
+                        return Poll::Ready(Ok((sink, metrics)));
+                    }
+                }
+            }
+
+            let sink = this.sink.as_mut().expect("async sink is present while running");
+            match sink.poll_ready(context) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) => {
+                    return Poll::Ready(Err(anyhow!("async sink readiness failed: {error}")));
+                }
+                Poll::Ready(Ok(())) => {}
+            }
+
+            match this.receiver.try_recv() {
+                Ok(AsyncMessage::Item(value)) => {
+                    if let Err(error) = sink.start_send(value) {
+                        return Poll::Ready(Err(anyhow!("async sink rejected output: {error}")));
+                    }
+                }
+                Ok(AsyncMessage::Done(Ok(metrics))) => this.metrics = Some(metrics),
+                Ok(AsyncMessage::Done(Err(error))) => {
+                    return Poll::Ready(Err(anyhow!("async dataflow failed: {error}")));
+                }
+                Err(mpsc::TryRecvError::Empty) => return Poll::Pending,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    return Poll::Ready(Err(anyhow!("async dataflow worker disconnected")));
+                }
+            }
+        }
     }
 }
 
@@ -504,6 +589,51 @@ impl Dataflow {
             emitted,
             filtered,
             elapsed: started.elapsed(),
+        })
+    }
+
+    /// Runs the dataflow against an asynchronous sink without requiring a
+    /// particular executor or async runtime. The bounded bridge applies
+    /// backpressure while the sink is pending.
+    pub fn run_async<I, S>(self, input: I, sink: S) -> Result<AsyncRun<S>>
+    where
+        I: IntoIterator<Item = Result<Value>> + Send + 'static,
+        I::IntoIter: Send + 'static,
+        S: AsyncSink + Unpin,
+    {
+        let (sender, receiver) = mpsc::sync_channel(self.capacity);
+        let completion_sender = sender.clone();
+        let waker = Arc::new(Mutex::new(None::<Waker>));
+        let worker_waker = Arc::clone(&waker);
+        let worker = thread::Builder::new()
+            .name("stratum-async-bridge".into())
+            .spawn(move || {
+                let result = self.run(input, move |value| {
+                    sender
+                        .send(AsyncMessage::Item(value))
+                        .map_err(|_| anyhow!("async sink receiver was dropped"))?;
+                    if let Ok(slot) = worker_waker.lock() {
+                        if let Some(waker) = slot.as_ref() {
+                            waker.wake_by_ref();
+                        }
+                    }
+                    Ok(())
+                })
+                .map_err(|error| format!("{error:#}"));
+                let _ = completion_sender.send(AsyncMessage::Done(result));
+                // A final wake publishes completion even when no more items exist.
+                if let Ok(slot) = waker.lock() {
+                    if let Some(waker) = slot.as_ref() {
+                        waker.wake_by_ref();
+                    }
+                }
+            })?;
+        Ok(AsyncRun {
+            receiver,
+            worker: Some(worker),
+            sink: Some(sink),
+            metrics: None,
+            waker,
         })
     }
 
