@@ -1303,7 +1303,10 @@ mod tests {
             .map(|index| ((index * 7919) % 2001) as i64 - 1000)
             .collect::<Vec<_>>();
         let expected: i64 = values.iter().sum();
-        let input = values.iter().copied().map(|value| json!(value))
+        let input = values
+            .iter()
+            .copied()
+            .map(|value| json!(value))
             .collect::<Vec<_>>();
         let (output, metrics) = Dataflow::new(7)
             .unwrap()
@@ -1324,8 +1327,12 @@ mod tests {
 
     #[test]
     fn callback_failure_under_backpressure_returns_without_deadlock() {
-        let input = (0..20_000).map(|value| Ok(json!(value))).collect::<Vec<_>>();
-        let result = Dataflow::new(1).unwrap().run(input, |_| Err(anyhow!("sink closed")));
+        let input = (0..20_000)
+            .map(|value| Ok(json!(value)))
+            .collect::<Vec<_>>();
+        let result = Dataflow::new(1)
+            .unwrap()
+            .run(input, |_| Err(anyhow!("sink closed")));
         assert!(result
             .unwrap_err()
             .to_string()
