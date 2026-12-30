@@ -36,6 +36,12 @@ Pipe one JSON value per line to `cargo run --release -- --capacity 64`. Each inp
 
 The coordinator remains single-threaded and preserves graph order. `parallel_map(workers, batch_size, f)` executes each full batch concurrently in a dedicated Rayon pool and emits results in input order; its final partial batch is flushed at end-of-stream. `keyed_parallel_map` partitions each batch using a stable FNV-1a key hash, processes each shard sequentially, and runs shards concurrently. `run_try_send` is a non-blocking bounded-channel adapter: it fails explicitly when the sink is full or disconnected. `run_async` drives the runtime-independent `AsyncSink` readiness/send/flush contract from a Future and uses a bounded bridge to apply backpressure without depending on Tokio or another executor. Its future resolves to the sink together with runtime metrics, so callers can inspect sink output and completion statistics after flushing. Worker count is capped at 256 and batch size at 65,536 records to prevent unbounded resource requests. Queue capacity bounds pending records at each runtime boundary, while the parallel stage additionally bounds its in-flight batch by `batch_size`. The checkpoint store persists caller-supplied state and input offsets in an atomic, CRC32C-verified file. It is a persistence primitive, not automatic exactly-once recovery: applications must define source-offset commits and restore operator state. Distributed scheduling and transactional sink integration are not implemented.
 
+## Supply-chain and releases
+
+The repository commits `Cargo.lock` and runs tests and Clippy with `--locked`. The standard-library-only `scripts/generate_sbom.py` emits a deterministic CycloneDX 1.5 inventory from Cargo metadata and lockfile checksums.
+
+Pushing a `v*` tag starts the release workflow. It builds the CLI twice with pinned inputs and normalized source paths, rejects byte differences, then publishes the binary, SBOM, and a verified `SHA256SUMS` file. Reproducibility is only claimed for a release after that comparison succeeds.
+
 ## License
 
 Apache-2.0
