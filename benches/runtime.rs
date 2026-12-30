@@ -11,7 +11,7 @@ use std::{
 use stratum::{AsyncSink, Dataflow};
 
 const RECORDS: usize = 8_192;
-const TRIALS: usize = 25;
+const TRIALS: usize = 101;
 
 fn workload(value: Value) -> Result<Value> {
     let number = value["value"].as_u64().unwrap_or_default();
