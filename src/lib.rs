@@ -116,7 +116,7 @@ where
     F: Fn(Value) -> Result<Value> + Send + Sync + 'static,
 {
     fn process(&mut self) -> Result<OperatorResult> {
-        let values = std::mem::take(&mut self.values);
+        let values = std::mem::replace(&mut self.values, Vec::with_capacity(self.batch_size));
         let mut shards: Vec<Vec<(usize, Value)>> = (0..self.pool.current_num_threads())
             .map(|_| Vec::new())
             .collect();
@@ -571,6 +571,72 @@ mod tests {
             })
             .execute(vec![json!(1), json!("bad")]);
         assert!(result.unwrap_err().to_string().contains("fold rejected input"));
+    }
+
+    #[test]
+    fn fold_propagates_accumulator_errors_without_emitting_partial_state() {
+        let result = Dataflow::new(1)
+            .unwrap()
+            .fold(json!(0), |acc, value| {
+                if value == json!(2) {
+                    Err(anyhow!("fold rejected value"))
+                } else {
+                    Ok(json!(acc.as_i64().unwrap() + value.as_i64().unwrap()))
+                }
+            })
+            .execute(vec![json!(1), json!(2), json!(3)]);
+        assert!(result.unwrap_err().to_string().contains("fold rejected value"));
+    }
+
+    #[test]
+    fn batch_exact_multiple_does_not_emit_empty_tail() {
+        let (output, metrics) = Dataflow::new(1)
+            .unwrap()
+            .batch(2)
+            .unwrap()
+            .execute(vec![json!(1), json!(2), json!(3), json!(4)])
+            .unwrap();
+        assert_eq!(output, vec![json!([1, 2]), json!([3, 4])]);
+        assert_eq!(metrics.emitted, 2);
+    }
+
+    #[test]
+    fn keyed_parallel_map_propagates_key_extraction_errors() {
+        let result = Dataflow::new(1)
+            .unwrap()
+            .keyed_parallel_map(
+                2,
+                2,
+                |_| Err(anyhow!("missing partition key")),
+                Ok,
+            )
+            .unwrap()
+            .execute(vec![json!({"value": 1}), json!({"value": 2})]);
+        assert!(result.unwrap_err().to_string().contains("missing partition key"));
+    }
+
+    #[test]
+    fn keyed_parallel_map_propagates_worker_errors() {
+        let result = Dataflow::new(1)
+            .unwrap()
+            .keyed_parallel_map(
+                2,
+                2,
+                |value| Ok(value["key"].as_str().unwrap_or_default().to_owned()),
+                |value| {
+                    if value["fail"] == true {
+                        Err(anyhow!("keyed worker failed"))
+                    } else {
+                        Ok(value)
+                    }
+                },
+            )
+            .unwrap()
+            .execute(vec![
+                json!({"key":"a","fail":false}),
+                json!({"key":"b","fail":true}),
+            ]);
+        assert!(result.unwrap_err().to_string().contains("keyed worker failed"));
     }
 
     #[test]
