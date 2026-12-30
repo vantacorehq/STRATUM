@@ -9,6 +9,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc,
         mpsc::{SyncSender, TrySendError},
         Arc, Mutex,
@@ -285,6 +286,13 @@ pub struct AsyncRun<S: AsyncSink + Unpin> {
     pending: Option<Value>,
     metrics: Option<Metrics>,
     waker: Arc<Mutex<Option<Waker>>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl<S: AsyncSink + Unpin> Drop for AsyncRun<S> {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
 }
 
 impl<S: AsyncSink + Unpin> Future for AsyncRun<S> {
@@ -630,14 +638,38 @@ impl Dataflow {
         let waker = Arc::new(Mutex::new(None::<Waker>));
         let worker_waker = Arc::clone(&waker);
         let completion_waker = Arc::clone(&waker);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
         let worker = thread::Builder::new()
             .name("stratum-async-bridge".into())
             .spawn(move || {
+                let iterator_cancelled = Arc::clone(&worker_cancelled);
+                let iterator = input.into_iter();
+                let cancellable_input = std::iter::from_fn(move || {
+                    if iterator_cancelled.load(Ordering::Acquire) {
+                        None
+                    } else {
+                        iterator.next()
+                    }
+                });
                 let result = self
-                    .run(input, move |value| {
-                        sender
-                            .send(AsyncMessage::Item(value))
-                            .map_err(|_| anyhow!("async sink receiver was dropped"))?;
+                    .run(cancellable_input, move |value| {
+                        let mut message = AsyncMessage::Item(value);
+                        loop {
+                            if worker_cancelled.load(Ordering::Acquire) {
+                                return Err(anyhow!("async dataflow was cancelled"));
+                            }
+                            match sender.try_send(message) {
+                                Ok(()) => break,
+                                Err(TrySendError::Full(returned)) => {
+                                    message = returned;
+                                    thread::yield_now();
+                                }
+                                Err(TrySendError::Disconnected(_)) => {
+                                    return Err(anyhow!("async sink receiver was dropped"));
+                                }
+                            }
+                        }
                         if let Ok(slot) = worker_waker.lock() {
                             if let Some(waker) = slot.as_ref() {
                                 waker.wake_by_ref();
@@ -661,6 +693,7 @@ impl Dataflow {
             pending: None,
             metrics: None,
             waker,
+            cancelled,
         })
     }
 
@@ -765,6 +798,36 @@ mod tests {
         assert_eq!(sink.values, vec![json!(2), json!(4), json!(6)]);
         assert_eq!(metrics.received, 3);
         assert_eq!(metrics.emitted, 3);
+    }
+
+    #[test]
+    fn dropping_async_run_cancels_an_unbounded_input_stream() {
+        use std::sync::atomic::AtomicUsize;
+        let produced = Arc::new(AtomicUsize::new(0));
+        let producer_count = Arc::clone(&produced);
+        let input = std::iter::repeat_with(move || {
+            producer_count.fetch_add(1, Ordering::Relaxed);
+            Ok(json!(1))
+        });
+        let sink = RecordingSink {
+            values: Vec::new(),
+            pending_once: false,
+        };
+        let mut future = std::pin::pin!(
+            Dataflow::new(2)
+                .unwrap()
+                .run_async(input, sink)
+                .unwrap()
+        );
+        let waker = std::task::Waker::from(Arc::new(TestWake(thread::current())));
+        let mut context = Context::from_waker(&waker);
+        let _ = future.as_mut().poll(&mut context);
+        thread::sleep(Duration::from_millis(20));
+        drop(future);
+        thread::sleep(Duration::from_millis(50));
+        let stopped_at = produced.load(Ordering::Relaxed);
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(produced.load(Ordering::Relaxed), stopped_at);
     }
 
     #[test]
