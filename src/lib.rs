@@ -574,7 +574,7 @@ mod tests {
     fn downstream_filter_keeps_all_parallel_outputs_accounted_for() {
         let (out, metrics) = Dataflow::new(2)
             .unwrap()
-            .parallel_map(2, 3, |value| Ok(value))
+            .parallel_map(2, 3, Ok)
             .unwrap()
             .filter(|value| Ok(value.as_i64().unwrap_or_default() % 2 == 0))
             .execute(vec![json!(1), json!(2), json!(3), json!(4), json!(5)])
@@ -712,7 +712,7 @@ mod tests {
                 2,
                 8,
                 |value| Ok(value["key"].as_str().unwrap().to_owned()),
-                |value| Ok(value),
+                Ok,
             )
             .unwrap()
             .execute(vec![json!({"key":"x","n":1}), json!({"key":"x","n":2})])
