@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  reproducible-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build twice with pinned inputs and normalized source paths
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export RUSTFLAGS="--remap-path-prefix=${GITHUB_WORKSPACE}=."
+          CARGO_TARGET_DIR=target/repro-a cargo build --locked --release --bin stratum
+          CARGO_TARGET_DIR=target/repro-b cargo build --locked --release --bin stratum
+          cmp target/repro-a/release/stratum target/repro-b/release/stratum
+          mkdir -p dist
+          cp target/repro-a/release/stratum dist/stratum
+      - name: Generate SBOM and SHA-256 checksums
+        run: |
+          python scripts/generate_sbom.py > dist/stratum.sbom.json
+          cd dist
+          sha256sum stratum stratum.sbom.json > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/stratum dist/stratum.sbom.json dist/SHA256SUMS \
+            --title "STRATUM ${GITHUB_REF_NAME}" \
+            --generate-notes
