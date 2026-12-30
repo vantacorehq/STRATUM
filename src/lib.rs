@@ -749,7 +749,7 @@ mod tests {
             pending_once: true,
         };
         let input = vec![Ok(json!(1)), Ok(json!(2)), Ok(json!(3))];
-        let mut future = Box::pin(
+        let mut future = std::pin::pin!(
             Dataflow::new(1)
                 .unwrap()
                 .map(|value| Ok(json!(value.as_i64().unwrap() * 2)))
