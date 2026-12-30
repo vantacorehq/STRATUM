@@ -379,7 +379,7 @@ impl Dataflow {
         I::IntoIter: Send + 'static,
     {
         self.run(input, move |value| {
-            sink.try_send(value).map_err(|error| anyhow!("non-blocking sink rejected output: {error}"))
+            sink.try_send(value).map_err(|error| anyhow!("non-blocking sink rejected output: {error:?}"))
         })
     }
 
