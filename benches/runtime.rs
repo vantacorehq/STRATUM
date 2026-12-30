@@ -60,7 +60,8 @@ fn input() -> Vec<Value> {
 }
 
 fn main() -> Result<()> {
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };\n    println!("STRATUM benchmark; profile={profile}; records={RECORDS}; trials={TRIALS}");
+    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    println!("STRATUM benchmark; profile={profile}; records={RECORDS}; trials={TRIALS}");
     measure("serial-map", || {
         let (output, _) = Dataflow::new(256)?.map(workload).execute(input())?;
         Ok(output.len())
