@@ -570,7 +570,10 @@ mod tests {
                 }
             })
             .execute(vec![json!(1), json!("bad")]);
-        assert!(result.unwrap_err().to_string().contains("fold rejected input"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("fold rejected input"));
     }
 
     #[test]
@@ -585,7 +588,10 @@ mod tests {
                 }
             })
             .execute(vec![json!(1), json!(2), json!(3)]);
-        assert!(result.unwrap_err().to_string().contains("fold rejected value"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("fold rejected value"));
     }
 
     #[test]
@@ -604,15 +610,13 @@ mod tests {
     fn keyed_parallel_map_propagates_key_extraction_errors() {
         let result = Dataflow::new(1)
             .unwrap()
-            .keyed_parallel_map(
-                2,
-                2,
-                |_| Err(anyhow!("missing partition key")),
-                Ok,
-            )
+            .keyed_parallel_map(2, 2, |_| Err(anyhow!("missing partition key")), Ok)
             .unwrap()
             .execute(vec![json!({"value": 1}), json!({"value": 2})]);
-        assert!(result.unwrap_err().to_string().contains("missing partition key"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("missing partition key"));
     }
 
     #[test]
@@ -636,7 +640,10 @@ mod tests {
                 json!({"key":"a","fail":false}),
                 json!({"key":"b","fail":true}),
             ]);
-        assert!(result.unwrap_err().to_string().contains("keyed worker failed"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("keyed worker failed"));
     }
 
     #[test]
