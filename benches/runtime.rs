@@ -34,6 +34,13 @@ fn measure<F>(name: &str, mut run: F) -> Result<()>
 where
     F: FnMut() -> Result<usize>,
 {
+    for _ in 0..5 {
+        let completed = run()?;
+        anyhow::ensure!(
+            completed == RECORDS,
+            "{name} warmup emitted {completed} records, expected {RECORDS}"
+        );
+    }
     let mut samples = Vec::with_capacity(TRIALS);
     let started = Instant::now();
     for _ in 0..TRIALS {
