@@ -3,12 +3,12 @@ use serde_json::{json, Value};
 use std::{
     convert::Infallible,
     future::Future,
-    sync::Arc,
+    sync::{mpsc, Arc},
     task::{Context, Poll, Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
-use stratum::{AsyncSink, Dataflow};
+use stratum::{AsyncSink, Dataflow, TrySendSink};
 
 const RECORDS: usize = 8_192;
 const TRIALS: usize = 101;
@@ -166,6 +166,17 @@ fn main() -> Result<()> {
             .run_async(input().into_iter().map(Ok), sink)?;
         let (sink, _) = block_on(future)?;
         Ok(sink.count)
+    })?;
+    measure("try-send-sink-map", || {
+        let (sender, receiver) = mpsc::sync_channel(RECORDS);
+        let metrics = Dataflow::new(RECORDS)?
+            .map(workload)
+            .run_try_send(input().into_iter().map(Ok), TrySendSink::new(sender))?;
+        anyhow::ensure!(
+            metrics.received == RECORDS as u64 && metrics.emitted == RECORDS as u64,
+            "try-send sink metrics do not account for every record"
+        );
+        Ok(receiver.into_iter().count())
     })?;
     Ok(())
 }
