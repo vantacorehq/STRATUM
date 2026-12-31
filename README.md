@@ -26,21 +26,22 @@ Run cargo build --release, cargo test --all-targets, and cargo clippy --all-targ
 
 ## Parallel execution example
 
-Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for a native iterator baseline plus serial, parallel, keyed-parallel, and async-sink throughput and p50/p99 per-trial latency over 5 warmups followed by 101 measured trials per workload. CI runs the release benchmark on Ubuntu and uploads the raw measurements as the `stratum-runtime-benchmarks` artifact; debug-profile numbers emitted by `cargo test --all-targets` are not release benchmark claims. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
+Run `cargo run --release --example parallel_map` to execute a CPU-bound transform across four workers in bounded batches. Run `cargo bench --bench runtime` for a native iterator baseline plus serial, parallel, keyed-parallel, async-sink, and non-blocking try-send throughput and p50/p99 per-trial latency over 5 warmups followed by 101 measured trials per workload. CI runs the release benchmark on Ubuntu and uploads the raw measurements as the `stratum-runtime-benchmarks` artifact; debug-profile numbers emitted by `cargo test --all-targets` are not release benchmark claims. Run `cargo run --release --example checkpoint_resume -- state.checkpoint 25`, then repeat without the final `25` to resume from the saved input offset. The examples demonstrate runtime behavior; benchmark output is generated on the target machine and uploaded by CI, not hard-coded as a universal performance claim.
 
 ## Measured reference run
 
-A GitHub-hosted Ubuntu release run on 2026-12-30 used 5 warmups and 101 measured trials of 8,192 records each. Throughput is averaged over the measured run; p50/p99 are wall-clock times for one 8,192-record trial.
+A GitHub-hosted Ubuntu release run on 2026-12-31 used 5 warmups and 101 measured trials of 8,192 records each. Throughput is averaged over the measured run; p50/p99 are wall-clock times for one 8,192-record trial.
 
 | Mode | Throughput | p50 | p99 |
 |---|---:|---:|---:|
-| Native iterator baseline | 2,030,886 records/s | 4.027 ms | 4.187 ms |
-| STRATUM serial map | 373,993 records/s | 21.988 ms | 24.441 ms |
-| Parallel map, 4 workers | 1,219,511 records/s | 6.632 ms | 9.493 ms |
-| Keyed parallel map, 4 workers | 1,219,975 records/s | 6.705 ms | 7.409 ms |
-| Async sink map | 493,994 records/s | 16.488 ms | 19.348 ms |
+| Native iterator baseline | 1,603,612 records/s | 5.100 ms | 5.262 ms |
+| STRATUM serial map | 300,503 records/s | 27.716 ms | 31.633 ms |
+| Parallel map, 4 workers | 855,489 records/s | 9.468 ms | 11.406 ms |
+| Keyed parallel map, 4 workers | 847,696 records/s | 9.622 ms | 11.422 ms |
+| Async sink map | 408,638 records/s | 20.244 ms | 22.185 ms |
+| Non-blocking try-send sink map | 646,856 records/s | 12.636 ms | 13.877 ms |
 
-The native iterator is the lower-overhead reference, not a competing streaming runtime. These figures show the cost of bounded queues and async bridging, and the gain from parallelizing this CPU-heavy transform; they are a single runner sample, not portable performance guarantees.
+The try-send run uses a bounded channel sized to the complete 8,192-record workload and drains it after the run; it measures successful non-blocking sends without a slow-consumer contention scenario. The native iterator is the lower-overhead reference, not a competing streaming runtime. These figures are one Ubuntu runner sample, not portable performance guarantees.
 
 ## CLI
 
