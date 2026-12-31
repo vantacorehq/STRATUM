@@ -1231,6 +1231,39 @@ mod tests {
             .contains("output callback failed"));
     }
     #[test]
+    fn nonblocking_sink_delivers_all_records_when_capacity_is_sufficient() {
+        let (sender, receiver) = mpsc::sync_channel(3);
+        let metrics = Dataflow::new(2)
+            .unwrap()
+            .map(|mut value| {
+                value["processed"] = json!(true);
+                Ok(value)
+            })
+            .run_try_send(
+                vec![
+                    Ok(json!({"id": 1})),
+                    Ok(json!({"id": 2})),
+                    Ok(json!({"id": 3})),
+                ],
+                TrySendSink::new(sender),
+            )
+            .unwrap();
+
+        let output = receiver.try_iter().collect::<Vec<_>>();
+        assert_eq!(
+            output,
+            vec![
+                json!({"id": 1, "processed": true}),
+                json!({"id": 2, "processed": true}),
+                json!({"id": 3, "processed": true}),
+            ]
+        );
+        assert_eq!(metrics.received, 3);
+        assert_eq!(metrics.emitted, 3);
+        assert_eq!(metrics.filtered, 0);
+    }
+
+    #[test]
     fn nonblocking_sink_reports_full_channel_without_waiting() {
         let (sender, _receiver) = mpsc::sync_channel(1);
         sender.try_send(json!("occupied")).unwrap();
