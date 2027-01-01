@@ -1,5 +1,14 @@
 # STRATUM
 
+<p align="center">
+  <img src="docs/banner.svg" alt="STRATUM bounded streaming dataflow runtime banner" width="100%">
+</p>
+
+<p align="left">
+  [![CI](https://github.com/vantacorehq/STRATUM/actions/workflows/ci.yml/badge.svg)](https://github.com/vantacorehq/STRATUM/actions/workflows/ci.yml)
+  ![Rust 1.79+](https://img.shields.io/badge/Rust-1.79%2B-DEA584?logo=rust&logoColor=white)
+  ![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-2EA44F)
+</p>
 **A bounded dataflow runtime for streaming workloads.**
 
 STRATUM executes an ordered operator graph with bounded ingress and egress backpressure. Stateful operators run on a dedicated coordinator worker; `parallel_map` uses a bounded Rayon pool to transform each configured batch concurrently while preserving record order. The `run` API streams outputs to a sink; the `execute` convenience API collects them in memory.
