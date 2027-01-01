@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="420" viewBox="0 0 1200 420" role="img" aria-labelledby="title desc">
+<title id="title">STRATUM — bounded streaming dataflow runtime</title>
+<desc id="desc">Ordered dataflow graph with bounded queues, parallel transforms, keyed shards, and durable checkpoints.</desc>
+<defs><linearGradient id="bg" x2="1" y2="1"><stop stop-color="#171207"/><stop offset="1" stop-color="#050609"/></linearGradient><pattern id="grid" width="42" height="42" patternUnits="userSpaceOnUse"><path d="M42 0H0V42" fill="none" stroke="#e9b85a" stroke-opacity=".10"/></pattern></defs>
+<rect width="1200" height="420" fill="url(#bg)"/><rect width="1200" height="420" fill="url(#grid)"/>
+<path d="M0 20H1200M0 400H1200" stroke="#e9b85a" stroke-opacity=".5"/>
+<text x="65" y="155" fill="#fff5dc" font-family="Arial,Helvetica,sans-serif" font-size="68" font-weight="700" letter-spacing="4">STRATUM</text>
+<text x="70" y="205" fill="#e9b85a" font-family="monospace" font-size="17" letter-spacing="2">BOUNDED DATAFLOW / ORDERED STREAM EXECUTION</text>
+<path d="M70 235H580" stroke="#e9b85a" stroke-width="2" stroke-opacity=".7"/>
+<text x="70" y="280" fill="#a99a78" font-family="monospace" font-size="14" letter-spacing="3">VANTACORE / SYSTEMS ENGINEERING</text>
+<g transform="translate(660 62)" fill="none" stroke="#e9b85a" stroke-width="3">
+<rect x="0" y="112" width="100" height="72" rx="8"/><rect x="150" y="112" width="100" height="72" rx="8"/><rect x="300" y="35" width="100" height="72" rx="8"/><rect x="300" y="190" width="100" height="72" rx="8"/><rect x="450" y="112" width="100" height="72" rx="8"/>
+<path d="M100 148H150M250 148L300 71M250 148L300 226M400 71L450 148M400 226L450 148"/>
+<path d="M18 135H82M18 153H68M168 135H232M168 153H218M318 58H382M318 80H365M318 213H382M318 235H365M468 135H532M468 153H518"/>
+<circle cx="275" cy="148" r="9" fill="#e9b85a"/><path d="M275 148L300 148"/>
+</g>
+<g fill="#fff0c8" font-family="monospace" font-size="12" text-anchor="middle"><text x="710" y="275">INGRESS</text><text x="860" y="275">MAP / FILTER</text><text x="1010" y="145">PARALLEL</text><text x="1010" y="300">KEYED SHARDS</text><text x="1160" y="275" text-anchor="end">CHECKPOINT</text></g>
+<path d="M45 340H1155" stroke="#e9b85a" stroke-opacity=".25"/><text x="55" y="375" fill="#9d8b65" font-family="monospace" font-size="13" letter-spacing="2">BACKPRESSURE · DETERMINISTIC ORDER · DURABLE STATE</text>
+</svg>
